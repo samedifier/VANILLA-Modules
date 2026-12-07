@@ -40,6 +40,16 @@ uint32_t patchVersion = 0;
 unsigned int windowWidth  = 1280;
 unsigned int windowHeight = 720;
 bool didWindowSizeSet = false;
+static bool didWindowDecoratedSet = false;   /* VANILLA_setWindowDecorated after start */
+static bool windowFullscreen = false;        /* VANILLA_setWindowFullscreen */
+static bool didWindowFullscreenSet = false;
+static int  windowedX, windowedY, windowedWidth, windowedHeight;   /* restored when fullscreen ends */
+static bool didMinimizeSet = false;          /* VANILLA_minimizeWindow */
+static bool windowMaximizeRequest = false;   /* VANILLA_setWindowMaximized */
+static bool didMaximizeSet = false;
+static bool windowMaximized = false;         /* our own maximized state (see the loop) */
+static int  restoreX, restoreY, restoreWidth, restoreHeight;   /* the window before maximizing */
+extern bool windowDecorated;                 /* vanilla_window_glfw.c */
 
 unsigned int cursorPositionX = 0;
 unsigned int cursorPositionY = 0;
@@ -51,6 +61,10 @@ bool didWindowPositionSet = false;
 
 VANILLA_CursorMode cursorMode;
 bool didCursowModeSet;
+
+static VANILLA_CursorShape cursorShape = VANILLA_CURSORSHAPE_ARROW;
+static bool didCursorShapeSet = false;
+static GLFWcursor* standardCursors[VANILLA_CURSORSHAPE_COUNT];   /* created on first use, freed by glfwTerminate */
 
 bool showWindow = true;
 bool didShowWindowSet = true;
@@ -187,6 +201,88 @@ VANILLA_EXPORT void loop() {
         didWindowTitleSet = false;
     }
 
+    /* Show / hide first: the window is created hidden. */
+    if (didShowWindowSet) {
+        if (showWindow) { glfwShowWindow(g_glfw.window); }
+        else            { glfwHideWindow(g_glfw.window); }
+        didShowWindowSet = false;
+    }
+
+    /* Frames drawn while the window is visible (fullscreen waits for them, below). */
+    static uint32_t visibleFrames = 0;
+    if (glfwGetWindowAttrib(g_glfw.window, GLFW_VISIBLE)) { if (visibleFrames < 1000) { visibleFrames++; } }
+    else { visibleFrames = 0; }
+
+    /* Borderless fullscreen: the window takes the primary monitor at its CURRENT video mode (no mode switch). The
+     * window manager gets the fullscreen state (_NET_WM_STATE_FULLSCREEN on X11), so desktop panels go below it;
+     * a plain monitor-sized undecorated window stays under the panel. Leaving it restores position and size.
+     * The request waits until the window is mapped and has been drawn windowed for a couple of frames: asked for at
+     * start-up (game "Fullscreen" setting) it used to reach the window manager before the window was managed, and
+     * the half-applied state left every swapchain OUT_OF_DATE (nothing ever presented). */
+    if (didWindowFullscreenSet && visibleFrames >= 3) {
+        GLFWmonitor* monitor = glfwGetPrimaryMonitor();
+        const GLFWvidmode* mode = monitor != NULL ? glfwGetVideoMode(monitor) : NULL;
+        const bool inFullscreen = glfwGetWindowMonitor(g_glfw.window) != NULL;
+
+        if (windowFullscreen && !inFullscreen && mode != NULL) {
+            glfwGetWindowPos(g_glfw.window, &windowedX, &windowedY);
+            glfwGetWindowSize(g_glfw.window, &windowedWidth, &windowedHeight);
+            glfwSetWindowMonitor(g_glfw.window, monitor, 0, 0, mode->width, mode->height, mode->refreshRate);
+        }
+        else if (!windowFullscreen && inFullscreen) {
+            glfwSetWindowMonitor(g_glfw.window, NULL, windowedX, windowedY,
+                                 windowedWidth > 0 ? windowedWidth : (int)windowWidth,
+                                 windowedHeight > 0 ? windowedHeight : (int)windowHeight, GLFW_DONT_CARE);
+        }
+        didWindowFullscreenSet = false;   /* the framebuffer size check below recreates the swapchain */
+    }
+
+    /* Minimize = the window manager's iconify. Maximize is done here: a non-resizable window (the editor draws its own
+     * borders) has min size = max size on X11, so the window manager refuses _NET_WM_STATE_MAXIMIZED. The window takes
+     * the work area (panels excluded) of the monitor its centre is on; restoring puts the old position / size back.
+     * The framebuffer size check below recreates the swapchain. */
+    if (didMinimizeSet) { glfwIconifyWindow(g_glfw.window); didMinimizeSet = false; }
+    if (didMaximizeSet) {
+        didMaximizeSet = false;
+        if (windowMaximizeRequest && !windowMaximized) {
+            int x = 0, y = 0, w = 0, h = 0;
+            glfwGetWindowPos(g_glfw.window, &x, &y);
+            glfwGetWindowSize(g_glfw.window, &w, &h);
+            int monitorCount = 0;
+            GLFWmonitor** monitors = glfwGetMonitors(&monitorCount);
+            GLFWmonitor* chosen = glfwGetPrimaryMonitor();
+            for (int m = 0; m < monitorCount; m++) {   /* the monitor under the window's centre */
+                int mx = 0, my = 0;
+                glfwGetMonitorPos(monitors[m], &mx, &my);
+                const GLFWvidmode* mode = glfwGetVideoMode(monitors[m]);
+                if (mode != NULL && x + w / 2 >= mx && x + w / 2 < mx + mode->width && y + h / 2 >= my && y + h / 2 < my + mode->height) { chosen = monitors[m]; break; }
+            }
+            int ax = 0, ay = 0, aw = 0, ah = 0;
+            if (chosen != NULL) { glfwGetMonitorWorkarea(chosen, &ax, &ay, &aw, &ah); }
+            if (aw > 0 && ah > 0) {
+                restoreX = x; restoreY = y; restoreWidth = w; restoreHeight = h;
+                glfwSetWindowPos(g_glfw.window, ax, ay);
+                glfwSetWindowSize(g_glfw.window, aw, ah);
+                windowPositionX = (unsigned int)ax; windowPositionY = (unsigned int)ay;
+                windowWidth = (unsigned int)aw;     windowHeight = (unsigned int)ah;
+                windowMaximized = true;
+            }
+        }
+        else if (!windowMaximizeRequest && windowMaximized && restoreWidth > 0 && restoreHeight > 0) {
+            glfwSetWindowPos(g_glfw.window, restoreX, restoreY);
+            glfwSetWindowSize(g_glfw.window, restoreWidth, restoreHeight);
+            windowPositionX = (unsigned int)(restoreX > 0 ? restoreX : 0); windowPositionY = (unsigned int)(restoreY > 0 ? restoreY : 0);
+            windowWidth = (unsigned int)restoreWidth; windowHeight = (unsigned int)restoreHeight;
+            windowMaximized = false;
+        }
+    }
+
+    if (didWindowDecoratedSet) {
+        glfwSetWindowAttrib(g_glfw.window, GLFW_DECORATED, windowDecorated ? GLFW_TRUE : GLFW_FALSE);
+        glfwSetWindowAttrib(g_glfw.window, GLFW_RESIZABLE, windowDecorated ? GLFW_TRUE : GLFW_FALSE);
+        didWindowDecoratedSet = false;
+    }
+
     if (didWindowPositionSet) {
         glfwSetWindowPos(g_glfw.window, windowPositionX, windowPositionY);
         didWindowPositionSet = false;
@@ -203,11 +299,21 @@ VANILLA_EXPORT void loop() {
     }
 
     /*
-     * The framebuffer is the truth: resize requests are asynchronous, and acquire / present may report
-     * the swapchain out of date. 0 x 0 = minimized: nothing is drawn until the window comes back.
+     * The surface is the truth: Vulkan's currentExtent is the size the swapchain must have right now (the window
+     * manager applies resize requests whenever it does; acquire / present report OUT_OF_DATE / SUBOPTIMAL too).
+     * GLFW's framebuffer size can disagree with it during a resize, so it is only the fallback for surfaces whose
+     * size is chosen by the swapchain (currentExtent = 0xFFFFFFFF, e.g. Wayland).
+     * 0 x 0 = minimized: nothing is drawn until the window comes back.
      */
     int framebufferWidth = 0, framebufferHeight = 0;
-    glfwGetFramebufferSize(g_glfw.window, &framebufferWidth, &framebufferHeight);
+    VkSurfaceCapabilitiesKHR surfaceCapabilities;
+    if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vulkan.physicalDevice, vulkan.surface, &surfaceCapabilities) == VK_SUCCESS &&
+        surfaceCapabilities.currentExtent.width != UINT32_MAX) {
+        framebufferWidth  = (int)surfaceCapabilities.currentExtent.width;
+        framebufferHeight = (int)surfaceCapabilities.currentExtent.height;
+    } else {
+        glfwGetFramebufferSize(g_glfw.window, &framebufferWidth, &framebufferHeight);
+    }
     const bool minimized = framebufferWidth <= 0 || framebufferHeight <= 0;
 
     if (!minimized) {
@@ -216,7 +322,8 @@ VANILLA_EXPORT void loop() {
             (uint32_t)framebufferHeight != vulkan.swapchainExtent.height;
 
         if (sizeChanged || didVSyncSet || VANILLA_VK_swapchainOutOfDate) {
-            if (!VANILLA_VK_recreateSwapchain()) {
+            const int recreateResult = VANILLA_VK_recreateSwapchain();
+            if (!recreateResult) {
                 didVSyncSet = false;
             }
         }
@@ -237,21 +344,33 @@ VANILLA_EXPORT void loop() {
                 glfwSetInputMode(g_glfw.window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
                 break;
         }
+        didCursowModeSet = false;
     }
 
-    if (didShowWindowSet) {
-        if (showWindow) {
-            glfwShowWindow(g_glfw.window);
+    if (didCursorShapeSet) {
+        static const int glfwShapes[VANILLA_CURSORSHAPE_COUNT] = {
+            GLFW_ARROW_CURSOR, GLFW_IBEAM_CURSOR, GLFW_CROSSHAIR_CURSOR, GLFW_POINTING_HAND_CURSOR,
+            GLFW_RESIZE_EW_CURSOR, GLFW_RESIZE_NS_CURSOR, GLFW_RESIZE_NWSE_CURSOR, GLFW_RESIZE_NESW_CURSOR,
+            GLFW_RESIZE_ALL_CURSOR, GLFW_NOT_ALLOWED_CURSOR
+        };
+
+        GLFWcursor* cursor = NULL;   /* NULL = the default arrow */
+        if (cursorShape != VANILLA_CURSORSHAPE_ARROW) {
+            if (standardCursors[cursorShape] == NULL) {
+                standardCursors[cursorShape] = glfwCreateStandardCursor(glfwShapes[cursorShape]);   /* NULL if the theme lacks it */
+            }
+            cursor = standardCursors[cursorShape];
         }
-        else {
-            glfwHideWindow(g_glfw.window);
-        }
+        glfwSetCursor(g_glfw.window, cursor);
+        didCursorShapeSet = false;
     }
 
     /* A new MSAA sample count rebuilds pipelines/targets here, between frames. */
     VANILLA_VK_applyAntiAliasingChanges();
 
-    if (!minimized) { VANILLA_VK_drawFrame(); }
+    if (!minimized) {
+        VANILLA_VK_drawFrame();
+    }
     VANILLA_GLFW_pollEvents();
 
     onceinloop = true;
@@ -263,9 +382,11 @@ VANILLA_EXPORT void clean() {
 
     VANILLA_VK_destroySyncObjects();
 
+    VANILLA_VK_destroyCaptures();   /* before the textures / HDR resources: their images sit in texture slots */
     VANILLA_VK_destroyCommandBuffers();
     VANILLA_VK_destroyCulling();
     VANILLA_VK_destroySkinning();
+    VANILLA_VK_destroyDebris();
     VANILLA_VK_cleanupIndirectBuffer();
     VANILLA_VK_destroyAliveFlagsBuffer();
     VANILLA_VK_destroyGrid();
@@ -354,12 +475,62 @@ VANILLA_EXPORT void VANILLA_setWindowSize(unsigned int width, unsigned int heigh
     windowWidth  = width;
     windowHeight = height;
     didWindowSizeSet = true;
+    windowMaximized = false;   /* resized by hand: no longer maximized */
+}
+
+/* OS title bar / borders and OS resizing (games). Default off (the editor draws its own). Before start it is the
+ * creation hint; after start the next loop applies it to the window (glfwSetWindowAttrib), before a position /
+ * size set in the same frame (fullscreen: decorations off, then monitor-sized window at 0,0). */
+VANILLA_EXPORT void VANILLA_setWindowDecorated(bool decorated) {
+    windowDecorated = decorated;
+    if (didstart) { didWindowDecoratedSet = true; }
+}
+
+/* Borderless fullscreen on the primary monitor (applied by the next loop; before start = from the first frame). */
+VANILLA_EXPORT void VANILLA_setWindowFullscreen(bool fullscreen) {
+    windowFullscreen = fullscreen;
+    didWindowFullscreenSet = true;
+}
+
+VANILLA_EXPORT bool VANILLA_isWindowFullscreen(void) {
+    return windowFullscreen;
+}
+
+/* Minimize (iconify) the window; applied by the next loop. */
+VANILLA_EXPORT void VANILLA_minimizeWindow(void) {
+    didMinimizeSet = true;
+}
+
+/* Maximize / restore; applied by the next loop. */
+VANILLA_EXPORT void VANILLA_setWindowMaximized(bool maximized) {
+    windowMaximizeRequest = maximized;
+    didMaximizeSet = true;
+}
+
+/* The state the last loop saw. */
+VANILLA_EXPORT bool VANILLA_isWindowMaximized(void) {
+    return windowMaximized;
 }
 
 VANILLA_EXPORT void VANILLA_setWindowPosition(unsigned int x, unsigned int y) {
     windowPositionX = x;
     windowPositionY = y;
     didWindowPositionSet = true;
+}
+
+/* Normal / hidden / disabled (captured, for camera control). Applied by the next loop. */
+VANILLA_EXPORT void VANILLA_setCursorMode(VANILLA_CursorMode mode) {
+    cursorMode = mode;
+    didCursowModeSet = true;
+}
+
+/* Cursor image over the window (resize arrows, text beam, ...). Applied by the next loop; repeats are free. */
+VANILLA_EXPORT void VANILLA_setCursorShape(VANILLA_CursorShape shape) {
+    if ((unsigned int)shape >= VANILLA_CURSORSHAPE_COUNT) { return; }
+    if (shape == cursorShape) { return; }
+
+    cursorShape = shape;
+    didCursorShapeSet = true;
 }
 
 VANILLA_EXPORT void VANILLA_setCursorPosition(unsigned int x, unsigned int y) {

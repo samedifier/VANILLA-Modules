@@ -64,6 +64,10 @@ typedef enum {
     VANILLA_WINDOW_ERR_INVALID_SKIN,           /* unknown / destroyed SkinID */
     VANILLA_WINDOW_ERR_INVALID_ARGUMENT,       /* bad counts, joint index out of range, ... */
     VANILLA_WINDOW_ERR_INVALID_MORPH,          /* unknown / destroyed MorphID */
+
+    VANILLA_WINDOW_ERR_INVALID_CAPTURE,        /* unknown / destroyed CaptureCameraID */
+    VANILLA_WINDOW_ERR_CAPTURE_UNSUPPORTED,    /* no HDR pipeline: capture cameras draw the HDR (scene) pipelines */
+    VANILLA_WINDOW_ERR_CAPTURE_NOT_READY,      /* readCapture before the camera rendered (requestCapture + a frame) */
 } VANILLA_WINDOW_RESULT;
 
 typedef enum {
@@ -102,6 +106,48 @@ typedef struct { ID32 slot; ID16 generation; } MaterialID;
 typedef struct { ID32 slot; ID16 generation; } LightID;
 typedef struct { ID32 slot; ID16 generation; } SkinID;
 typedef struct { ID32 slot; ID16 generation; } MorphID;
+typedef struct { ID32 slot; ID16 generation; } CaptureCameraID;
+typedef struct { ID32 slot; ID16 generation; } DebrisKindID;
+
+/*
+ * GPU debris (cosmetic bodies: rubble, chips, sparks). Simulated and drawn on the GPU only, never read back:
+ * no events, no raycasts, they push nothing and do not touch each other. A kind draws like its template entity
+ * (model, material, pipeline; the template may be hidden) at `scale`, collides as a sphere of `radius`.
+ */
+#define VANILLA_DEBRIS_COLLIDER_LIMIT 256
+
+typedef struct {
+    uint32_t capacity;       /* slots (a ring: the oldest are reused) */
+    float    lifetime;       /* seconds */
+    float    radius;         /* collision sphere */
+    float    scale[3];       /* drawn scale of the template's model (0 = 1) */
+    float    bounce;         /* 0..1 */
+    float    friction;       /* Coulomb, e.g. 0.5 */
+    float    drag;           /* 1/s */
+    float    angularDrag;    /* 1/s */
+} VANILLA_DebrisKindInfo;
+
+typedef struct {
+    float    position[3];
+    float    positionSpread;   /* random offset in a ball of this radius */
+    float    velocity[3];
+    float    velocitySpread;   /* random velocity in a ball of this radius (m/s) */
+    float    spin;             /* random angular velocity up to this (rad/s) */
+    float    lifetimeJitter;   /* 0..1: each lives lifetime * (1 - jitter * random) */
+    uint32_t count;
+} VANILLA_DebrisSpawn;
+
+#define VANILLA_DEBRIS_SPHERE  1u
+#define VANILLA_DEBRIS_BOX     2u
+#define VANILLA_DEBRIS_CAPSULE 3u   /* along its local Y */
+
+typedef struct {
+    uint32_t type;           /* VANILLA_DEBRIS_* */
+    float    position[3];
+    float    rotation[4];    /* quaternion x y z w */
+    float    size[3];        /* box: half extents; sphere: [0] radius; capsule: [0] radius, [1] half height (segment) */
+    float    velocity[3];    /* carries the debris resting on it */
+} VANILLA_DebrisCollider;
 
 /* glTF JOINTS_0 / WEIGHTS_0 of one model vertex. Joints index the skin's joint list; weights are normalized. */
 typedef struct {
@@ -316,11 +362,69 @@ typedef enum {
     VANILLA_PROJECTION_ORTHOGRAPHIC
 } VANILLA_ProjectionType;
 
+/*
+ * Capture cameras (v1.2.0). The main camera (setCamera*) is the one true camera: not an object in the scene,
+ * it draws to the window. Capture cameras render offscreen into their own image: a normal TextureID that any
+ * material can show, readable to the CPU. To capture what the main camera sees, put a capture camera at its
+ * pose. Only HDR (scene) pipelines are drawn; capture cameras render before the main camera each frame.
+ */
+typedef enum {
+    VANILLA_CAPTURE_ONCE,          /* renders in the next frame, then waits for requestCapture */
+    VANILLA_CAPTURE_EVERY_FRAME
+} VANILLA_CaptureMode;
+
+typedef enum {
+    VANILLA_CAPTURE_BACKGROUND_SKY,      /* the environment sky (clear colour when the environment is off) */
+    VANILLA_CAPTURE_BACKGROUND_COLOR     /* clearColor (alpha kept: transparent backgrounds) */
+} VANILLA_CaptureBackground;
+
+/* Per-camera features (off = cheap path). Without them a capture camera renders no sun shadow / aerial perspective. */
+#define VANILLA_CAPTURE_SUN_SHADOWS  (1u << 0)   /* own sun cascades + shadow map (same resolution / cascades as the main camera) */
+#define VANILLA_CAPTURE_AERIAL       (1u << 1)   /* own aerial perspective volume (perspective cameras, main camera's height) */
+
+typedef struct {
+    Vec3f position;
+    Vec3f direction;               /* like setCameraTarget: a direction, not a point */
+    Vec3f up;
+
+    VANILLA_ProjectionType projection;
+    float fov;                     /* degrees, perspective */
+    float orthographicSize;        /* view height, orthographic */
+    float nearPlane;
+    float farPlane;
+
+    uint32_t width;                /* fixed resolution of the captured image */
+    uint32_t height;
+
+    uint64_t pipelineMask;         /* bit p = draw pipeline p (only HDR pipelines are drawn) */
+
+    VANILLA_CaptureMode mode;
+    VANILLA_CaptureBackground background;
+    Vec4f clearColor;
+
+    uint32_t flags;                /* VANILLA_CAPTURE_* */
+} VANILLA_CaptureCameraCreateInfo;
+
 typedef enum {
     VANILLA_CURSORMODE_NORMAL,
     VANILLA_CURSORMODE_HIDDEN,
     VANILLA_CURSORMODE_DISABLED
 } VANILLA_CursorMode;
+
+/* Cursor image (setCursorShape). Shapes the cursor theme lacks fall back to the arrow. */
+typedef enum {
+    VANILLA_CURSORSHAPE_ARROW = 0,
+    VANILLA_CURSORSHAPE_IBEAM,
+    VANILLA_CURSORSHAPE_CROSSHAIR,
+    VANILLA_CURSORSHAPE_POINTING_HAND,
+    VANILLA_CURSORSHAPE_RESIZE_EW,     /* left / right edge */
+    VANILLA_CURSORSHAPE_RESIZE_NS,     /* top / bottom edge */
+    VANILLA_CURSORSHAPE_RESIZE_NWSE,   /* top-left / bottom-right corner */
+    VANILLA_CURSORSHAPE_RESIZE_NESW,   /* top-right / bottom-left corner */
+    VANILLA_CURSORSHAPE_RESIZE_ALL,
+    VANILLA_CURSORSHAPE_NOT_ALLOWED,
+    VANILLA_CURSORSHAPE_COUNT
+} VANILLA_CursorShape;
 
 typedef struct { ID32 slot; ID16 generation; } EventBindID;
 
@@ -607,6 +711,15 @@ typedef struct {
      * be culled against the wrong frustum. preserveDrawOrder pipelines are never culled either.
      */
     bool skipCulling;
+
+    /*
+     * With preserveDrawOrder (implied when true): draw entities in the order they joined this pipeline, OLDEST
+     * FIRST (painter's order: what is created later lands on top). Without it, preserved order is slot order, and
+     * ANYCORE hands out descending slots, so the newest entity is drawn first. Meant for UI with soft (alpha) edges:
+     * a parent drawn before its children lets their edges blend over it. A material change keeps the position;
+     * moving an entity into the pipeline counts as joining it again. (Appended in v1.2.0.)
+     */
+    bool drawInCreationOrder;
 } VANILLA_PipelineCreateInfo;
 
 typedef enum {
@@ -722,6 +835,10 @@ typedef struct {
 
     /* Sets the cursor position within the window. */
     void (*setCursorPosition) (unsigned int x, unsigned int y);
+    /* Cursor mode: normal / hidden / disabled (captured). */
+    void (*setCursorMode) (VANILLA_CursorMode mode);
+    /* Cursor image (arrow, text beam, hand, resize arrows, ...); unchanged shapes cost nothing. */
+    void (*setCursorShape) (VANILLA_CursorShape shape);
 
     /* Shows the window. */
     void (*showWindow) (void);
@@ -797,6 +914,8 @@ typedef struct {
 
     /* Binds a function to an input event. */
     bool (*bindInputEvent) (VANILLA_InputEvent event, void (*function) (VANILLA_InputState), EventBindID* outBindID);
+    /* Is a key / mouse button held right now (modifiers for shortcuts, multi-select)? */
+    bool (*isInputHeld) (VANILLA_InputEvent event);
 
     /* Removes a previously created input event binding. */
     void (*unbindInputEvent) (VANILLA_InputEvent event, EventBindID id);
@@ -842,6 +961,10 @@ typedef struct {
 
     /* Retrieves the current window size. */
     void (*getWindowSize) (unsigned int* width, unsigned int* height);
+    /* Desktop cursor position (window position + cursor), signed; correct outside the window. For window drag / resize. */
+    void (*getGlobalCursorPosition) (int* x, int* y);
+    /* Framebuffer size in pixels: what this frame's swapchain and UI aspect ratio use (getWindowSize = last request). */
+    void (*getFramebufferSize) (unsigned int* width, unsigned int* height);
 
     /* Retrieves the current window position. */
     void (*getWindowPosition) (unsigned int* x, unsigned int* y);
@@ -1009,6 +1132,51 @@ typedef struct {
     void (*setShadowFilter) (VANILLA_ShadowFilter filter);          /* default PCSS */
     void (*setLightCastShadows) (LightID id, bool cast);
     void (*setLightSourceSize) (LightID id, float sourceSize);      /* PCSS softness */
+
+    /* Capture cameras (v1.2.0) */
+    void (*setCaptureCameraLimit) (uint32_t limit);                 /* before start, default 16 */
+    void (*setMainCameraPipelineMask) (uint64_t mask);              /* bit p = main camera draws pipeline p; default all */
+    uint64_t (*getMainCameraPipelineMask) (void);
+    VANILLA_WINDOW_RESULT (*createCaptureCamera) (const VANILLA_CaptureCameraCreateInfo* info, CaptureCameraID* outID);
+    VANILLA_WINDOW_RESULT (*destroyCaptureCamera) (CaptureCameraID id);
+    VANILLA_WINDOW_RESULT (*setCaptureCamera) (CaptureCameraID id, const VANILLA_CaptureCameraCreateInfo* info);
+    VANILLA_WINDOW_RESULT (*requestCapture) (CaptureCameraID id);  /* ONCE: render again in the next frame */
+    bool (*isCaptureReady) (CaptureCameraID id);                    /* rendered since created / requested / changed */
+    VANILLA_WINDOW_RESULT (*getCaptureTexture) (CaptureCameraID id, TextureID* outTexture);
+    VANILLA_WINDOW_RESULT (*readCapture) (CaptureCameraID id, void* outRGBA, uint64_t size);   /* w*h*4 bytes, blocks */
+    bool (*isSwapchainSRGB) (void);                                 /* upload readCapture bytes as SRGB when true */
+    void (*setWindowDecorated) (bool decorated);                    /* OS title bar + resizing (games); default off; also after start */
+    void (*setWindowFullscreen) (bool fullscreen);                  /* borderless fullscreen, primary monitor (panels go below) */
+    bool (*isWindowFullscreen) (void);
+    uint32_t (*getDroppedFileCount) (void);                          /* files dropped on the window this frame */
+    const char* (*getDroppedFile) (uint32_t index);                 /* absolute path, valid until the next frame */
+    void (*getDropPosition) (unsigned int* x, unsigned int* y);     /* cursor (window pixels) at the drop */
+    void (*minimizeWindow) (void);                                  /* iconify (next loop) */
+    void (*setWindowMaximized) (bool maximized);                    /* maximize / restore (next loop) */
+    bool (*isWindowMaximized) (void);
+    /* Before start: the window is created at widthFraction of the primary monitor's width, height = width / aspect
+       (at most maxHeightFraction of its height), centred. Optional (older modules: NULL). */
+    void (*setWindowStartSize) (float widthFraction, float aspect, float maxHeightFraction);
+
+    /*
+     * GPU debris (VANILLA_DebrisKindInfo above). setDebrisLimit: before start, once (default 32768 slots, 144 B each;
+     * 0 = off). createDebrisKind: a template entity (destroy the kind before the entity) + its ring of slots.
+     * spawnDebris: returns how many were made (8192 per frame at most). setDebrisColliders: what they hit (copied;
+     * up to VANILLA_DEBRIS_COLLIDER_LIMIT; give them every frame they move). stepDebris: simulated time to add
+     * (call it with the game's dt; not called = frozen). Gravity default (0, -9.81, 0).
+     * setDebrisWorld: the static world they hit (world-space triangles, 9 floats each, front = counter-clockwise =
+     * outside; + solid shapes), baked on the CPU into a signed distance grid (32 MB at most, 10 cm voxels or coarser
+     * for big worlds) and uploaded; blocks (waits for the GPU): call it at load / when the static world changes.
+     * 0 + 0 = none.
+     */
+    void (*setDebrisLimit) (uint32_t slots);
+    VANILLA_WINDOW_RESULT (*createDebrisKind) (EntityID templateEntity, const VANILLA_DebrisKindInfo* info, DebrisKindID* outKind);
+    VANILLA_WINDOW_RESULT (*destroyDebrisKind) (DebrisKindID kind);
+    uint32_t (*spawnDebris) (DebrisKindID kind, const VANILLA_DebrisSpawn* spawn);
+    VANILLA_WINDOW_RESULT (*setDebrisColliders) (const VANILLA_DebrisCollider* colliders, uint32_t count);
+    void (*stepDebris) (float dt);
+    void (*setDebrisGravity) (Vec3f gravity);
+    VANILLA_WINDOW_RESULT (*setDebrisWorld) (const float* triangles, uint32_t triangleCount, const VANILLA_DebrisCollider* shapes, uint32_t shapeCount);
 } VANILLA_WINDOW_Wrapper;
 
 static inline bool VANILLA_WINDOW_Wrapper_init(VANILLA_WINDOW_Wrapper* w, void* libHandle) {
@@ -1024,6 +1192,8 @@ static inline bool VANILLA_WINDOW_Wrapper_init(VANILLA_WINDOW_Wrapper* w, void* 
     VANILLA_DLSYM(libHandle, "VANILLA_setWindowPosition", w->setWindowPosition);
 
     VANILLA_DLSYM(libHandle, "VANILLA_setCursorPosition", w->setCursorPosition);
+    VANILLA_DLSYM(libHandle, "VANILLA_setCursorMode", w->setCursorMode);
+    VANILLA_DLSYM(libHandle, "VANILLA_setCursorShape", w->setCursorShape);
 
     VANILLA_DLSYM(libHandle, "VANILLA_showWindow", w->showWindow);
     VANILLA_DLSYM(libHandle, "VANILLA_hideWindow", w->hideWindow);
@@ -1055,11 +1225,33 @@ static inline bool VANILLA_WINDOW_Wrapper_init(VANILLA_WINDOW_Wrapper* w, void* 
 
     VANILLA_DLSYM(libHandle, "VANILLA_setCameraProjection", w->setCameraProjection);
 
+    VANILLA_DLSYM(libHandle, "VANILLA_setCaptureCameraLimit", w->setCaptureCameraLimit);
+    VANILLA_DLSYM(libHandle, "VANILLA_setMainCameraPipelineMask", w->setMainCameraPipelineMask);
+    VANILLA_DLSYM(libHandle, "VANILLA_getMainCameraPipelineMask", w->getMainCameraPipelineMask);
+    VANILLA_DLSYM(libHandle, "VANILLA_createCaptureCamera", w->createCaptureCamera);
+    VANILLA_DLSYM(libHandle, "VANILLA_destroyCaptureCamera", w->destroyCaptureCamera);
+    VANILLA_DLSYM(libHandle, "VANILLA_setCaptureCamera", w->setCaptureCamera);
+    VANILLA_DLSYM(libHandle, "VANILLA_requestCapture", w->requestCapture);
+    VANILLA_DLSYM(libHandle, "VANILLA_isCaptureReady", w->isCaptureReady);
+    VANILLA_DLSYM(libHandle, "VANILLA_getCaptureTexture", w->getCaptureTexture);
+    VANILLA_DLSYM(libHandle, "VANILLA_readCapture", w->readCapture);
+    VANILLA_DLSYM(libHandle, "VANILLA_isSwapchainSRGB", w->isSwapchainSRGB);
+    VANILLA_DLSYM(libHandle, "VANILLA_setWindowDecorated", w->setWindowDecorated);
+    VANILLA_DLSYM(libHandle, "VANILLA_setWindowFullscreen", w->setWindowFullscreen);
+    VANILLA_DLSYM(libHandle, "VANILLA_isWindowFullscreen", w->isWindowFullscreen);
+    VANILLA_DLSYM(libHandle, "VANILLA_getDroppedFileCount", w->getDroppedFileCount);
+    VANILLA_DLSYM(libHandle, "VANILLA_getDroppedFile", w->getDroppedFile);
+    VANILLA_DLSYM(libHandle, "VANILLA_getDropPosition", w->getDropPosition);
+    VANILLA_DLSYM(libHandle, "VANILLA_minimizeWindow", w->minimizeWindow);
+    VANILLA_DLSYM(libHandle, "VANILLA_setWindowMaximized", w->setWindowMaximized);
+    VANILLA_DLSYM(libHandle, "VANILLA_isWindowMaximized", w->isWindowMaximized);
+
     VANILLA_DLSYM(libHandle, "VANILLA_notifyNewChunkAlloc", w->notifyNewChunkAlloc);
     VANILLA_DLSYM(libHandle, "VANILLA_notifyLastChunkFree", w->notifyLastChunkFree);
 
     VANILLA_DLSYM(libHandle, "VANILLA_inputDispatch", w->inputDispatch);
     VANILLA_DLSYM(libHandle, "VANILLA_bindInputEvent", w->bindInputEvent);
+    VANILLA_DLSYM(libHandle, "VANILLA_isInputHeld", w->isInputHeld);
     VANILLA_DLSYM(libHandle, "VANILLA_unbindInputEvent", w->unbindInputEvent);
 
     VANILLA_DLSYM(libHandle, "VANILLA_getScrollOffset", w->getScrollOffset);
@@ -1081,6 +1273,8 @@ static inline bool VANILLA_WINDOW_Wrapper_init(VANILLA_WINDOW_Wrapper* w, void* 
 
     VANILLA_DLSYM(libHandle, "VANILLA_getWindowTitle", w->getWindowTitle);
     VANILLA_DLSYM(libHandle, "VANILLA_getWindowSize", w->getWindowSize);
+    VANILLA_DLSYM(libHandle, "VANILLA_getGlobalCursorPosition", w->getGlobalCursorPosition);
+    VANILLA_DLSYM(libHandle, "VANILLA_getFramebufferSize", w->getFramebufferSize);
     VANILLA_DLSYM(libHandle, "VANILLA_getWindowPosition", w->getWindowPosition);
 
     VANILLA_DLSYM(libHandle, "VANILLA_getTextInput", w->getTextInput);
@@ -1088,6 +1282,15 @@ static inline bool VANILLA_WINDOW_Wrapper_init(VANILLA_WINDOW_Wrapper* w, void* 
     VANILLA_DLSYM(libHandle, "VANILLA_getCursorPosition", w->getCursorPosition);
     VANILLA_DLSYM(libHandle, "VANILLA_isWindowVisible", w->isWindowVisible);
     VANILLA_DLSYM(libHandle, "VANILLA_getMonitorSize", w->getMonitorSize);
+    VANILLA_DLSYM(libHandle, "VANILLA_setWindowStartSize", w->setWindowStartSize);   /* optional */
+    VANILLA_DLSYM(libHandle, "VANILLA_setDebrisLimit", w->setDebrisLimit);
+    VANILLA_DLSYM(libHandle, "VANILLA_createDebrisKind", w->createDebrisKind);
+    VANILLA_DLSYM(libHandle, "VANILLA_destroyDebrisKind", w->destroyDebrisKind);
+    VANILLA_DLSYM(libHandle, "VANILLA_spawnDebris", w->spawnDebris);
+    VANILLA_DLSYM(libHandle, "VANILLA_setDebrisColliders", w->setDebrisColliders);
+    VANILLA_DLSYM(libHandle, "VANILLA_stepDebris", w->stepDebris);
+    VANILLA_DLSYM(libHandle, "VANILLA_setDebrisGravity", w->setDebrisGravity);
+    VANILLA_DLSYM(libHandle, "VANILLA_setDebrisWorld", w->setDebrisWorld);
 
     VANILLA_DLSYM(libHandle, "VANILLA_getVertexLimit", w->getVertexLimit);
     VANILLA_DLSYM(libHandle, "VANILLA_getIndexLimit", w->getIndexLimit);
@@ -1184,6 +1387,8 @@ static inline bool VANILLA_WINDOW_Wrapper_init(VANILLA_WINDOW_Wrapper* w, void* 
         w->setWindowSize != NULL &&
         w->setWindowPosition != NULL &&
         w->setCursorPosition != NULL &&
+        w->setCursorMode != NULL &&
+        w->setCursorShape != NULL &&
 
         w->showWindow != NULL &&
         w->hideWindow != NULL &&
@@ -1214,11 +1419,41 @@ static inline bool VANILLA_WINDOW_Wrapper_init(VANILLA_WINDOW_Wrapper* w, void* 
         w->setCameraFar != NULL &&
         w->setCameraProjection != NULL &&
 
+        w->setCaptureCameraLimit != NULL &&
+        w->setMainCameraPipelineMask != NULL &&
+        w->getMainCameraPipelineMask != NULL &&
+        w->createCaptureCamera != NULL &&
+        w->destroyCaptureCamera != NULL &&
+        w->setCaptureCamera != NULL &&
+        w->requestCapture != NULL &&
+        w->isCaptureReady != NULL &&
+        w->getCaptureTexture != NULL &&
+        w->readCapture != NULL &&
+        w->isSwapchainSRGB != NULL &&
+        w->setWindowDecorated != NULL &&
+        w->setWindowFullscreen != NULL &&
+        w->isWindowFullscreen != NULL &&
+        w->getDroppedFileCount != NULL &&
+        w->getDroppedFile != NULL &&
+        w->getDropPosition != NULL &&
+        w->minimizeWindow != NULL &&
+        w->setWindowMaximized != NULL &&
+        w->isWindowMaximized != NULL &&
+        w->setDebrisLimit != NULL &&
+        w->createDebrisKind != NULL &&
+        w->destroyDebrisKind != NULL &&
+        w->spawnDebris != NULL &&
+        w->setDebrisColliders != NULL &&
+        w->stepDebris != NULL &&
+        w->setDebrisGravity != NULL &&
+        w->setDebrisWorld != NULL &&
+
         w->notifyNewChunkAlloc != NULL &&
         w->notifyLastChunkFree != NULL &&
 
         w->inputDispatch != NULL &&
         w->bindInputEvent != NULL &&
+        w->isInputHeld != NULL &&
         w->unbindInputEvent != NULL &&
 
         w->getScrollOffset != NULL &&
@@ -1240,6 +1475,8 @@ static inline bool VANILLA_WINDOW_Wrapper_init(VANILLA_WINDOW_Wrapper* w, void* 
 
         w->getWindowTitle != NULL &&
         w->getWindowSize != NULL &&
+        w->getGlobalCursorPosition != NULL &&
+        w->getFramebufferSize != NULL &&
         w->getWindowPosition != NULL &&
 
         w->getTextInput != NULL &&

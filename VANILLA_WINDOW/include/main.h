@@ -60,6 +60,10 @@ typedef enum {
     VANILLA_WINDOW_ERR_INVALID_SKIN,           /* unknown / destroyed SkinID */
     VANILLA_WINDOW_ERR_INVALID_ARGUMENT,       /* bad counts, joint index out of range, ... */
     VANILLA_WINDOW_ERR_INVALID_MORPH,          /* unknown / destroyed MorphID */
+
+    VANILLA_WINDOW_ERR_INVALID_CAPTURE,        /* unknown / destroyed CaptureCameraID */
+    VANILLA_WINDOW_ERR_CAPTURE_UNSUPPORTED,    /* no HDR pipeline: capture cameras draw the HDR (scene) pipelines */
+    VANILLA_WINDOW_ERR_CAPTURE_NOT_READY,      /* readCapture before the camera rendered (requestCapture + a frame) */
 } VANILLA_WINDOW_RESULT;
 
 typedef enum {
@@ -117,10 +121,14 @@ typedef struct {
     mat4 viewProjection;
     float aspectRatio;
     float uioffset[2];
-    float _padding1;
+    uint32_t flags;          /* VANILLA_CAMERAPUSH_*: 0 for the main camera (was padding, so old shaders ignore it) */
     float cameraPosition[3];
     float _padding2;
 } VANILLA_CameraPush;
+
+/* CameraPush.flags (scene shaders): a capture camera without its own sun cascades / aerial volume. */
+#define VANILLA_CAMERAPUSH_NO_SUN_SHADOWS  (1u << 0)
+#define VANILLA_CAMERAPUSH_NO_AERIAL       (1u << 1)
 
 typedef struct { ID32 slot; ID16 generation; } TextureID;
 typedef struct { ID32 slot; ID16 generation; } SamplerID;
@@ -128,6 +136,48 @@ typedef struct { ID32 slot; ID16 generation; } MaterialID;
 typedef struct { ID32 slot; ID16 generation; } LightID;
 typedef struct { ID32 slot; ID16 generation; } SkinID;
 typedef struct { ID32 slot; ID16 generation; } MorphID;
+typedef struct { ID32 slot; ID16 generation; } CaptureCameraID;
+typedef struct { ID32 slot; ID16 generation; } DebrisKindID;
+
+/*
+ * GPU debris (cosmetic bodies: rubble, chips, sparks). Simulated and drawn on the GPU only, never read back:
+ * no events, no raycasts, they push nothing and do not touch each other. A kind draws like its template entity
+ * (model, material, pipeline; the template may be hidden) at `scale`, collides as a sphere of `radius`.
+ */
+#define VANILLA_DEBRIS_COLLIDER_LIMIT 256
+
+typedef struct {
+    uint32_t capacity;       /* slots (a ring: the oldest are reused) */
+    float    lifetime;       /* seconds */
+    float    radius;         /* collision sphere */
+    float    scale[3];       /* drawn scale of the template's model (0 = 1) */
+    float    bounce;         /* 0..1 */
+    float    friction;       /* Coulomb, e.g. 0.5 */
+    float    drag;           /* 1/s */
+    float    angularDrag;    /* 1/s */
+} VANILLA_DebrisKindInfo;
+
+typedef struct {
+    float    position[3];
+    float    positionSpread;   /* random offset in a ball of this radius */
+    float    velocity[3];
+    float    velocitySpread;   /* random velocity in a ball of this radius (m/s) */
+    float    spin;             /* random angular velocity up to this (rad/s) */
+    float    lifetimeJitter;   /* 0..1: each lives lifetime * (1 - jitter * random) */
+    uint32_t count;
+} VANILLA_DebrisSpawn;
+
+#define VANILLA_DEBRIS_SPHERE  1u
+#define VANILLA_DEBRIS_BOX     2u
+#define VANILLA_DEBRIS_CAPSULE 3u   /* along its local Y */
+
+typedef struct {
+    uint32_t type;           /* VANILLA_DEBRIS_* */
+    float    position[3];
+    float    rotation[4];    /* quaternion x y z w */
+    float    size[3];        /* box: half extents; sphere: [0] radius; capsule: [0] radius, [1] half height (segment) */
+    float    velocity[3];    /* carries the debris resting on it */
+} VANILLA_DebrisCollider;
 
 /* glTF JOINTS_0 / WEIGHTS_0 of one model vertex. Joints index the skin's joint list; weights are normalized. */
 typedef struct {
@@ -341,6 +391,7 @@ typedef struct {
     uint32_t mipLevels;
     
     bool isValid;
+    bool captureOwned;   /* a capture camera's image: destroyed with the camera, not by destroyTexture */
 } VANILLA_Texture;
 
 typedef struct {
@@ -407,11 +458,73 @@ typedef enum {
     VANILLA_PROJECTION_ORTHOGRAPHIC
 } VANILLA_ProjectionType;
 
+/* --------------------------------------------------------- */
+/* Capture cameras (v1.2.0)                                   */
+/* --------------------------------------------------------- */
+
+/*
+ * The main camera (VANILLA_setCamera*) is the one true camera: it is not an object in the scene and draws
+ * to the window. Capture cameras render offscreen into their own image, which is a normal TextureID
+ * (materials can show it) and can be read back to the CPU. To capture what the main camera sees, put a
+ * capture camera at the main camera's pose.
+ */
+typedef enum {
+    VANILLA_CAPTURE_ONCE,          /* renders in the next frame, then waits for VANILLA_requestCapture */
+    VANILLA_CAPTURE_EVERY_FRAME
+} VANILLA_CaptureMode;
+
+typedef enum {
+    VANILLA_CAPTURE_BACKGROUND_SKY,      /* the environment sky (clear colour when the environment is off) */
+    VANILLA_CAPTURE_BACKGROUND_COLOR     /* clearColor (alpha kept: transparent backgrounds) */
+} VANILLA_CaptureBackground;
+
+/* VANILLA_CaptureCameraCreateInfo.flags: per-camera features that cost extra work (off = cheap path). */
+#define VANILLA_CAPTURE_SUN_SHADOWS  (1u << 0)   /* own sun cascades + shadow map (same resolution / cascades as the main camera) */
+#define VANILLA_CAPTURE_AERIAL       (1u << 1)   /* own aerial perspective volume (perspective cameras, main camera's height) */
+
+typedef struct {
+    Vec3f position;
+    Vec3f direction;               /* like VANILLA_setCameraTarget: a direction, not a point */
+    Vec3f up;
+
+    VANILLA_ProjectionType projection;
+    float fov;                     /* degrees, perspective */
+    float orthographicSize;        /* view height, orthographic */
+    float nearPlane;
+    float farPlane;
+
+    uint32_t width;                /* fixed resolution of the captured image */
+    uint32_t height;
+
+    uint64_t pipelineMask;         /* bit p = draw pipeline p (only HDR pipelines are drawn) */
+
+    VANILLA_CaptureMode mode;
+    VANILLA_CaptureBackground background;
+    Vec4f clearColor;
+
+    uint32_t flags;                /* VANILLA_CAPTURE_* */
+} VANILLA_CaptureCameraCreateInfo;
+
 typedef enum {
     VANILLA_CURSORMODE_NORMAL,
     VANILLA_CURSORMODE_HIDDEN,
     VANILLA_CURSORMODE_DISABLED
 } VANILLA_CursorMode;
+
+/* Cursor image (setCursorShape). Shapes the cursor theme lacks fall back to the arrow. */
+typedef enum {
+    VANILLA_CURSORSHAPE_ARROW = 0,
+    VANILLA_CURSORSHAPE_IBEAM,
+    VANILLA_CURSORSHAPE_CROSSHAIR,
+    VANILLA_CURSORSHAPE_POINTING_HAND,
+    VANILLA_CURSORSHAPE_RESIZE_EW,     /* left / right edge */
+    VANILLA_CURSORSHAPE_RESIZE_NS,     /* top / bottom edge */
+    VANILLA_CURSORSHAPE_RESIZE_NWSE,   /* top-left / bottom-right corner */
+    VANILLA_CURSORSHAPE_RESIZE_NESW,   /* top-right / bottom-left corner */
+    VANILLA_CURSORSHAPE_RESIZE_ALL,
+    VANILLA_CURSORSHAPE_NOT_ALLOWED,
+    VANILLA_CURSORSHAPE_COUNT
+} VANILLA_CursorShape;
 
 ///
 
@@ -560,6 +673,15 @@ typedef struct {
      * be culled against the wrong frustum. preserveDrawOrder pipelines are never culled either.
      */
     bool skipCulling;
+
+    /*
+     * With preserveDrawOrder (implied when true): draw entities in the order they joined this pipeline, OLDEST
+     * FIRST (painter's order: what is created later lands on top). Without it, preserved order is slot order, and
+     * ANYCORE hands out descending slots, so the newest entity is drawn first. Meant for UI with soft (alpha) edges:
+     * a parent drawn before its children lets their edges blend over it. A material change keeps the position;
+     * moving an entity into the pipeline counts as joining it again. (Appended in v1.2.0.)
+     */
+    bool drawInCreationOrder;
 } VANILLA_PipelineCreateInfo;
 
 typedef enum {
@@ -720,5 +842,8 @@ extern uint16_t* VANILLA_workerIndices;
 extern uint16_t VANILLA_workerCount;
 
 extern uint32_t lightLimit;
+
+extern uint32_t captureCameraLimit;
+extern uint64_t mainCameraPipelineMask;
 
 #endif // MAIN_H

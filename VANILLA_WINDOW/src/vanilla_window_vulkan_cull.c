@@ -615,6 +615,13 @@ void VANILLA_VK_cullSetModelBounds(uint32_t model, const void* anycoreVertices, 
     if (model > boundsDirtyMax || boundsDirtyMax == UINT32_MAX) { boundsDirtyMax = model; }
 }
 
+/* A model's bounding sphere (model space: centre xyz, radius); false = not known yet. */
+bool VANILLA_VK_cullModelSphere(uint32_t model, float out[4]) {
+    if (boundsMapped == NULL || model >= modelCapacity) { return false; }
+    memcpy(out, boundsMapped + (size_t)model * 4, sizeof(float) * 4);
+    return out[3] > 0.0f;
+}
+
 /* Model of an entity slot (called whenever its draw command is built). Skinned entities are never culled. */
 void VANILLA_VK_cullSetSlotModel(uint32_t slot, uint32_t model) {
     if (slotMapped == NULL || slot >= slotCapacity) { return; }
@@ -688,15 +695,23 @@ static void VANILLA_VK_extractPlanes(const mat4* m, float planes[6][4]) {
 }
 
 static bool VANILLA_VK_pipelineCullable(uint16_t p) {
-    return !pipelineInfos[p].skipCulling && !pipelineInfos[p].preserveDrawOrder;
+    return !pipelineInfos[p].skipCulling && !pipelineInfos[p].preserveDrawOrder && !pipelineInfos[p].drawInCreationOrder;
 }
 
 /*
  * Culls the opaque + mask lists of the pipelines a pass draws (shadowPass: castShadows pipelines) against
  * viewProj. Outside any rendering. Until the next cullPass, those lists draw through VANILLA_VK_drawList.
  */
+void VANILLA_VK_cullPassEx(VkCommandBuffer commandBuffer, const mat4* viewProj, bool shadowPass, bool allowOcclusion);
+
 void VANILLA_VK_cullPass(VkCommandBuffer commandBuffer, const mat4* viewProj, bool shadowPass) {
+    VANILLA_VK_cullPassEx(commandBuffer, viewProj, shadowPass, !shadowPass);
+}
+
+/* allowOcclusion = false: frustum only (capture cameras: the Hi-Z pyramid is the main camera's depth). */
+void VANILLA_VK_cullPassEx(VkCommandBuffer commandBuffer, const mat4* viewProj, bool shadowPass, bool allowOcclusion) {
     if (listCulled != NULL) { memset(listCulled, 0, sizeof(bool) * listCountTotal); }
+    VANILLA_VK_debrisCullReset();
     if (!cullingAvailable || cullingMode == VANILLA_CULLING_NONE) { return; }
 
     VANILLA_CullPush push = { .flags = shadowPass ? 1u : 0u };
@@ -720,7 +735,7 @@ void VANILLA_VK_cullPass(VkCommandBuffer commandBuffer, const mat4* viewProj, bo
     vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, cullPipelineLayout, 0, 1, &cullDescriptorSet, 0, NULL);
 
     /* Occlusion: main camera, the pipeline whose depth the pyramid holds, once a pyramid exists. */
-    const bool occlusion = !shadowPass && cullingMode == VANILLA_CULLING_FRUSTUM_OCCLUSION && hizValid;
+    const bool occlusion = allowOcclusion && !shadowPass && cullingMode == VANILLA_CULLING_FRUSTUM_OCCLUSION && hizValid;
     const int32_t occlusionPipeline = VANILLA_VK_firstHdrPipeline();
 
     for (uint16_t p = 0; p < vulkan.pipelineCount; p++) {
@@ -743,6 +758,7 @@ void VANILLA_VK_cullPass(VkCommandBuffer commandBuffer, const mat4* viewProj, bo
             vkCmdDispatch(commandBuffer, (count + 63) / 64, 1, 1);
         }
     }
+    VANILLA_VK_debrisCull(commandBuffer, push.planes);   /* GPU debris chunks (binds its own pipeline) */
 
     VANILLA_VK_cullBarrier(commandBuffer,
         VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
@@ -752,18 +768,18 @@ void VANILLA_VK_cullPass(VkCommandBuffer commandBuffer, const mat4* viewProj, bo
 /* Draws one list of a pipeline (bound): culled through the counts of the last cullPass, else everything. */
 void VANILLA_VK_drawList(VkCommandBuffer commandBuffer, uint16_t pipeline, uint32_t mode) {
     const uint32_t count = VANILLA_VK_indirectCount(pipeline, mode);
-    if (count == 0) { return; }
+    if (count > 0) {
+        const VkDeviceSize offset = VANILLA_VK_indirectOffset(pipeline, mode);
+        const uint32_t list = pipeline * VANILLA_CULL_MODES + mode;
 
-    const VkDeviceSize offset = VANILLA_VK_indirectOffset(pipeline, mode);
-    const uint32_t list = pipeline * VANILLA_CULL_MODES + mode;
-
-    if (listCulled != NULL && listCulled[list]) {
-        vkCmdDrawIndexedIndirectCount(commandBuffer, outputBuffer, offset, countBuffer,
-                                      (VkDeviceSize)list * sizeof(uint32_t), count, sizeof(VkDrawIndexedIndirectCommand));
-        return;
+        if (listCulled != NULL && listCulled[list]) {
+            vkCmdDrawIndexedIndirectCount(commandBuffer, outputBuffer, offset, countBuffer,
+                                          (VkDeviceSize)list * sizeof(uint32_t), count, sizeof(VkDrawIndexedIndirectCommand));
+        } else {
+            vkCmdDrawIndexedIndirect(commandBuffer, vulkan.indirectCommandBuffer, offset, count, sizeof(VkDrawIndexedIndirectCommand));
+        }
     }
-
-    vkCmdDrawIndexedIndirect(commandBuffer, vulkan.indirectCommandBuffer, offset, count, sizeof(VkDrawIndexedIndirectCommand));
+    VANILLA_VK_drawDebris(commandBuffer, pipeline, mode);   /* GPU debris drawn like their templates (not culled) */
 }
 
 bool VANILLA_VK_hiZWanted(void) {

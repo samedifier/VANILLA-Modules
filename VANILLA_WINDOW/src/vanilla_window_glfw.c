@@ -17,6 +17,8 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <math.h>
+#include <stdlib.h>
 
 VANILLA_GLFW_State g_glfw;
 
@@ -43,8 +45,35 @@ static void VANILLA_GLFW_charCallback(GLFWwindow* window, unsigned int codepoint
     }
 }
 
+/*
+ * Wayland never lets a client read or set its window position, which the editor-drawn title bar (move) and
+ * resize borders (left / top edges) need. On a Wayland session with XWayland (DISPLAY set) the window runs on
+ * X11 instead, where everything works the same as on an X11 session. Without XWayland GLFW uses native
+ * Wayland: right / bottom resizing still works, moving and left / top resizing do not.
+ */
+static void VANILLA_GLFW_choosePlatform(void) {
+    const char* waylandDisplay = getenv("WAYLAND_DISPLAY");
+    const char* sessionType    = getenv("XDG_SESSION_TYPE");
+    const char* x11Display     = getenv("DISPLAY");
+
+    const bool wayland = (waylandDisplay != NULL && waylandDisplay[0] != '\0') ||
+                         (sessionType != NULL && strcmp(sessionType, "wayland") == 0);
+    if (!wayland) { return; }
+
+    if (x11Display != NULL && x11Display[0] != '\0' && glfwPlatformSupported(GLFW_PLATFORM_X11)) {
+        glfwInitHint(GLFW_PLATFORM, GLFW_PLATFORM_X11);
+        printf("[VANILLA WINDOW] Wayland session: running through XWayland (X11)\n");
+    }
+    else {
+        printf("[VANILLA WINDOW] Wayland session without XWayland: native Wayland, moving the window and "
+               "resizing from the left / top edges are not available\n");
+    }
+}
+
 bool VANILLA_GLFW_init(void) {
     memset(&g_glfw, 0, sizeof(g_glfw));
+
+    VANILLA_GLFW_choosePlatform();
 
     if (!glfwInit()) {
         printf("[VANILLA] GLFW initialization failed\n");
@@ -54,15 +83,89 @@ bool VANILLA_GLFW_init(void) {
     return true;
 }
 
+/*
+ * Files dropped on the window (from a file manager): collected by the drop callback during this poll, readable by the
+ * app until the next poll (the app loop and the module loop never run at the same time, so no lock).
+ */
+static char**   g_droppedFiles = NULL;
+static uint32_t g_droppedFileCount = 0;
+static double   g_dropX = 0.0, g_dropY = 0.0;
+
+static void clearDroppedFiles(void) {
+    for (uint32_t i = 0; i < g_droppedFileCount; i++) { free(g_droppedFiles[i]); }
+    free(g_droppedFiles);
+    g_droppedFiles = NULL;
+    g_droppedFileCount = 0;
+}
+
+static void VANILLA_GLFW_dropCallback(GLFWwindow* window, int count, const char** paths) {
+    if (count <= 0 || paths == NULL) { return; }
+    char** grown = realloc(g_droppedFiles, sizeof(char*) * (g_droppedFileCount + (uint32_t)count));
+    if (grown == NULL) { return; }
+    g_droppedFiles = grown;
+    for (int i = 0; i < count; i++) {
+        if (paths[i] == NULL) { continue; }
+        const size_t length = strlen(paths[i]);
+        char* copy = malloc(length + 1);
+        if (copy == NULL) { continue; }
+        memcpy(copy, paths[i], length + 1);
+        g_droppedFiles[g_droppedFileCount++] = copy;
+    }
+    glfwGetCursorPos(window, &g_dropX, &g_dropY);
+}
+
 void VANILLA_GLFW_pollEvents(void) {
     g_textInputCount = 0;
+    clearDroppedFiles();   /* last frame's drops were the app's to read */
     glfwPollEvents();
 }
 
+/* Files dropped this frame (absolute paths, valid until the next frame). */
+VANILLA_EXPORT uint32_t VANILLA_getDroppedFileCount(void) { return g_droppedFileCount; }
+
+VANILLA_EXPORT const char* VANILLA_getDroppedFile(uint32_t index) {
+    return index < g_droppedFileCount ? g_droppedFiles[index] : NULL;
+}
+
+/* Cursor position (window pixels) where they were dropped. */
+VANILLA_EXPORT void VANILLA_getDropPosition(unsigned int* x, unsigned int* y) {
+    if (x != NULL) { *x = g_dropX > 0.0 ? (unsigned int)g_dropX : 0u; }
+    if (y != NULL) { *y = g_dropY > 0.0 ? (unsigned int)g_dropY : 0u; }
+}
+
+/* VANILLA_setWindowDecorated (main.c): the OS title bar / borders + OS resizing. Off by default (the editor draws
+   its own decorations and resizes through setWindowSize). */
+bool windowDecorated = false;
+
+/* VANILLA_setWindowStartSize: the window is CREATED at a size from the primary monitor (no resize after start:
+   resizing an undecorated, non-resizable X11 window at run time left NVIDIA swapchains OUT_OF_DATE for good). */
+static float startWidthFraction = 0.0f, startAspect = 0.0f, startMaxHeightFraction = 0.0f;
+
+VANILLA_EXPORT void VANILLA_setWindowStartSize(float widthFraction, float aspect, float maxHeightFraction) {
+    startWidthFraction = widthFraction;
+    startAspect = aspect;
+    startMaxHeightFraction = maxHeightFraction;
+}
+
 int VANILLA_GLFW_createWindow(unsigned int width, unsigned int height) {
+    if (startWidthFraction > 0.0f && startAspect > 0.0f) {
+        GLFWmonitor* monitor = glfwGetPrimaryMonitor();
+        const GLFWvidmode* mode = monitor != NULL ? glfwGetVideoMode(monitor) : NULL;
+        if (mode != NULL) {
+            float w = (float)mode->width * startWidthFraction, h = w / startAspect;
+            const float maxH = (float)mode->height * (startMaxHeightFraction > 0.0f ? startMaxHeightFraction : 1.0f);
+            if (h > maxH) { h = maxH; }
+            width = (unsigned int)w; height = (unsigned int)h;
+            windowWidth = width; windowHeight = height;
+            int mx = 0, my = 0;
+            glfwGetMonitorPos(monitor, &mx, &my);
+            windowPositionX = (unsigned int)(mx + (mode->width - (int)width) / 2);
+            windowPositionY = (unsigned int)(my + (mode->height - (int)height) / 2);
+        }
+    }
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-    glfwWindowHint(GLFW_DECORATED, GLFW_FALSE);
-    glfwWindowHint(GLFW_RESIZABLE, GLFW_FALSE);
+    glfwWindowHint(GLFW_DECORATED, windowDecorated ? GLFW_TRUE : GLFW_FALSE);
+    glfwWindowHint(GLFW_RESIZABLE, windowDecorated ? GLFW_TRUE : GLFW_FALSE);
 
     g_glfw.window = glfwCreateWindow((int)width, (int)height, windowTitle, NULL, NULL);
     glfwHideWindow(g_glfw.window);
@@ -73,11 +176,14 @@ int VANILLA_GLFW_createWindow(unsigned int width, unsigned int height) {
         return 1;
     }
 
+    if (startWidthFraction > 0.0f) { glfwSetWindowPos(g_glfw.window, (int)windowPositionX, (int)windowPositionY); }   /* before it is shown */
     glfwSetCharCallback(g_glfw.window, VANILLA_GLFW_charCallback);
+    glfwSetDropCallback(g_glfw.window, VANILLA_GLFW_dropCallback);
     return 0;
 }
 
 void VANILLA_GLFW_shutdown(void) {
+    clearDroppedFiles();
     if (g_glfw.window){
         glfwDestroyWindow(g_glfw.window);
         g_glfw.window = NULL;
@@ -113,8 +219,40 @@ VANILLA_EXPORT void VANILLA_getCursorPosition(unsigned int* x, unsigned int* y) 
     double dx, dy;
     glfwGetCursorPos(g_glfw.window, &dx, &dy);
 
-    if (x) { *x = (unsigned int)dx; }
-    if (y) { *y = (unsigned int)dy; }
+    /* Left of / above the window the position is negative: clamp instead of wrapping around. */
+    if (x) { *x = dx > 0.0 ? (unsigned int)dx : 0u; }
+    if (y) { *y = dy > 0.0 ? (unsigned int)dy : 0u; }
+}
+
+/*
+ * Cursor position on the desktop (window position + cursor position in the window), signed: stays correct
+ * while the cursor is outside the window, and uses the window's ACTUAL position (getWindowPosition returns
+ * the last requested one, applied by the next loop). Use it to drag / resize the window.
+ */
+VANILLA_EXPORT void VANILLA_getGlobalCursorPosition(int* x, int* y) {
+    if (x == NULL || y == NULL) { return; }
+
+    int wx = 0, wy = 0;
+    double dx, dy;
+    glfwGetWindowPos(g_glfw.window, &wx, &wy);
+    glfwGetCursorPos(g_glfw.window, &dx, &dy);
+
+    *x = wx + (int)floor(dx);
+    *y = wy + (int)floor(dy);
+}
+
+/*
+ * The window's framebuffer size in pixels: what the renderer sizes the swapchain (and the UI aspect ratio)
+ * from this frame. getWindowSize returns the last requested size instead.
+ */
+VANILLA_EXPORT void VANILLA_getFramebufferSize(unsigned int* width, unsigned int* height) {
+    if (width == NULL || height == NULL) { return; }
+
+    int w = 0, h = 0;
+    glfwGetFramebufferSize(g_glfw.window, &w, &h);
+
+    *width  = w > 0 ? (unsigned int)w : 0u;
+    *height = h > 0 ? (unsigned int)h : 0u;
 }
 
 VANILLA_EXPORT bool VANILLA_isWindowVisible(void) {

@@ -709,8 +709,9 @@ int VANILLA_VK_initLightning(void) {
             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
             &lightBuffer, &lightMemory)) { goto fail; }
 
+    /* + one cascade block per capture camera (v1.2.0, VANILLA_LIGHTINGINFO_CAPTURE_OFFSET) */
     if (VANILLA_VK_createLightDeviceBuffer(
-            sizeof(VANILLA_GPULightingInfo),
+            sizeof(VANILLA_GPULightingInfo) + sizeof(VANILLA_GPUCameraCascades) * captureCameraLimit,
             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
             &lightingInfoBuffer, &lightingInfoMemory)) { goto fail; }
 

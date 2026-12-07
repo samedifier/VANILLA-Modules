@@ -35,7 +35,7 @@ static inline float VANILLA_minf(float a, float b) {
 }
 
 #define VANILLA_VERSION_MAJOR 1
-#define VANILLA_VERSION_MINOR 1
+#define VANILLA_VERSION_MINOR 2
 #define VANILLA_VERSION_PATCH 0
 #define VANILLA_VERSION_FLAGS 0
 

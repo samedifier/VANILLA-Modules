@@ -181,7 +181,7 @@ int VANILLA_VK_createMaterialBuffer(void) {
 
     ///
 
-    VkDeviceSize slotSize = stream->chunkLimit * CHUNKSIZE * sizeof(VANILLA_GPUMaterialSlot);
+    VkDeviceSize slotSize = ((VkDeviceSize)stream->chunkLimit * CHUNKSIZE + debrisLimit) * sizeof(VANILLA_GPUMaterialSlot);   /* + debris slots */
 
     VkBufferCreateInfo slotCreateInfo = {
         .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,

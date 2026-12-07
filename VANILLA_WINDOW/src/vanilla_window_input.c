@@ -375,3 +375,9 @@ VANILLA_EXPORT void VANILLA_unbindInputEvent(VANILLA_InputEvent event, EventBind
 
     binding->generations[id.slot]++;
 }
+
+/* Is a key / mouse button held right now (Ctrl, Shift for multi-select, ...)? Released keys / unknown events: false. */
+VANILLA_EXPORT bool VANILLA_isInputHeld(VANILLA_InputEvent event) {
+    if (input.isHeld == NULL || (unsigned int)event >= VANILLA_INPUTEVENT_LIMIT) { return false; }
+    return input.isHeld[event];
+}

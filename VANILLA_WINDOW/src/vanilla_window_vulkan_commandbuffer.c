@@ -47,7 +47,9 @@ static void VANILLA_VK_bindSceneState(VkCommandBuffer commandBuffer, const VANIL
 
 static bool VANILLA_VK_hasSolidDraws(uint16_t pipelineIndex) {
     return VANILLA_VK_indirectCount(pipelineIndex, VANILLA_ALPHAMODE_OPAQUE) > 0 ||
-           VANILLA_VK_indirectCount(pipelineIndex, VANILLA_ALPHAMODE_MASK) > 0;
+           VANILLA_VK_indirectCount(pipelineIndex, VANILLA_ALPHAMODE_MASK) > 0 ||
+           VANILLA_VK_debrisDraws(pipelineIndex, VANILLA_ALPHAMODE_OPAQUE) ||
+           VANILLA_VK_debrisDraws(pipelineIndex, VANILLA_ALPHAMODE_MASK);
 }
 
 /* Opaque + mask lists with the pipeline's own depth write. */
@@ -159,7 +161,7 @@ static void VANILLA_VK_recordPipelinePass(VkCommandBuffer commandBuffer, uint16_
      */
     if (hdr) { VANILLA_VK_recordSky(commandBuffer, pipelineIndex); }
 
-    if (VANILLA_VK_indirectCount(pipelineIndex, VANILLA_ALPHAMODE_BLEND) > 0) {
+    if ((VANILLA_VK_indirectCount(pipelineIndex, VANILLA_ALPHAMODE_BLEND) > 0 || VANILLA_VK_debrisDraws(pipelineIndex, VANILLA_ALPHAMODE_BLEND))) {
         VANILLA_VK_bindSceneState(commandBuffer, campush, viewport, scissor);
         vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, vulkan.pipelines[pipelineIndex]);
         VANILLA_VK_drawBlend(commandBuffer, pipelineIndex);
@@ -219,10 +221,16 @@ static void VANILLA_VK_bindSceneState(VkCommandBuffer commandBuffer, const VANIL
         vulkan.pipelineLayout, 0, 1, &vulkan.descriptorSet, 0, NULL);
 }
 
+/* Does the main camera draw pipeline p (VANILLA_setMainCameraPipelineMask)? Pipelines >= 64 always. */
+static bool VANILLA_VK_mainDraws(uint16_t pipelineIndex) {
+    return pipelineIndex >= 64 || ((mainCameraPipelineMask >> pipelineIndex) & 1u) != 0;
+}
+
 /* Solid (opaque + mask) lists of every HDR pipeline (hdr = true) or every non-HDR pipeline, in order. */
 static void VANILLA_VK_drawPipelines(VkCommandBuffer commandBuffer, bool hdr) {
     for (uint16_t pipelineIndex = 0; pipelineIndex < vulkan.pipelineCount; pipelineIndex++) {
         if (VANILLA_VK_isHdrPipeline(pipelineIndex) != hdr) { continue; }
+        if (!VANILLA_VK_mainDraws(pipelineIndex)) { continue; }
         if (!VANILLA_VK_hasSolidDraws(pipelineIndex)) { continue; }
 
         vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, vulkan.pipelines[pipelineIndex]);
@@ -234,7 +242,8 @@ static void VANILLA_VK_drawPipelines(VkCommandBuffer commandBuffer, bool hdr) {
 static void VANILLA_VK_drawPipelinesBlend(VkCommandBuffer commandBuffer, bool hdr) {
     for (uint16_t pipelineIndex = 0; pipelineIndex < vulkan.pipelineCount; pipelineIndex++) {
         if (VANILLA_VK_isHdrPipeline(pipelineIndex) != hdr) { continue; }
-        if (VANILLA_VK_indirectCount(pipelineIndex, VANILLA_ALPHAMODE_BLEND) == 0) { continue; }
+        if (!VANILLA_VK_mainDraws(pipelineIndex)) { continue; }
+        if (VANILLA_VK_indirectCount(pipelineIndex, VANILLA_ALPHAMODE_BLEND) == 0 && !VANILLA_VK_debrisDraws(pipelineIndex, VANILLA_ALPHAMODE_BLEND)) { continue; }
 
         vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, vulkan.pipelines[pipelineIndex]);
         VANILLA_VK_drawBlend(commandBuffer, pipelineIndex);
@@ -277,6 +286,125 @@ static void VANILLA_VK_swapchainBarrier(VkCommandBuffer commandBuffer, VkImage i
         .pImageMemoryBarriers = &barrier
     };
     vkCmdPipelineBarrier2(commandBuffer, &dependencyInfo);
+}
+
+/* Transparent pipeline image (post-processing input) for a pipeline the main camera does not draw. */
+static void VANILLA_VK_clearPipelineImage(VkCommandBuffer commandBuffer, uint16_t pipelineIndex) {
+    VANILLA_VK_colorBarrier(commandBuffer, vulkan.pipelineImages[pipelineIndex], true);
+
+    VkRenderingAttachmentInfo target = {
+        .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+        .imageView = vulkan.pipelineImageViews[pipelineIndex],
+        .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+        .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+        .clearValue.color = { .float32 = { 0.0f, 0.0f, 0.0f, 0.0f } }
+    };
+    VkRenderingInfo rendering = {
+        .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+        .renderArea = { .offset = { 0, 0 }, .extent = vulkan.swapchainExtent },
+        .layerCount = 1,
+        .colorAttachmentCount = 1,
+        .pColorAttachments = &target
+    };
+    vkCmdBeginRendering(commandBuffer, &rendering);
+    vkCmdEndRendering(commandBuffer);
+
+    VANILLA_VK_colorBarrier(commandBuffer, vulkan.pipelineImages[pipelineIndex], false);
+}
+
+/*
+ * One capture camera's scene pass (capture.c calls it after culling for that camera): the masked HDR
+ * pipelines into the camera's HDR + depth targets (scene sample count), sky or clear colour behind the
+ * solids, then the blend lists. Leaves the HDR image ready to sample (tone map).
+ */
+void VANILLA_VK_recordCaptureScene(VkCommandBuffer commandBuffer, const VANILLA_CapturePass* pass) {
+    VkImageMemoryBarrier2 depthBarrier = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+        .srcStageMask = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+        .srcAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+        .dstStageMask = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+        .dstAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+        .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,   /* cleared below */
+        .newLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = pass->depthImage,
+        .subresourceRange = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1 }
+    };
+    VkDependencyInfo depthDependency = {
+        .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+        .imageMemoryBarrierCount = 1,
+        .pImageMemoryBarriers = &depthBarrier
+    };
+    vkCmdPipelineBarrier2(commandBuffer, &depthDependency);
+
+    VANILLA_VK_colorBarrier(commandBuffer, pass->hdrImage, true);
+
+    VkRenderingAttachmentInfo colorAttachment = {
+        .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+        .imageView = pass->hdrView,
+        .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        .resolveMode = VK_RESOLVE_MODE_NONE,
+        .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+        .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+        .clearValue.color = pass->clearColor
+    };
+    VkRenderingAttachmentInfo depthAttachment = {
+        .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+        .imageView = pass->depthView,
+        .imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+        .resolveMode = VK_RESOLVE_MODE_NONE,
+        .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+        .storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+        .clearValue.depthStencil = { 1.0f, 0 }
+    };
+    VkRenderingInfo renderingInfo = {
+        .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+        .renderArea = { .offset = { 0, 0 }, .extent = pass->extent },
+        .layerCount = 1,
+        .colorAttachmentCount = 1,
+        .pColorAttachments = &colorAttachment,
+        .pDepthAttachment = &depthAttachment
+    };
+
+    /* Same flipped viewport as the main camera. */
+    const VkViewport viewport = {
+        .x = 0.0f,
+        .y = (float)pass->extent.height,
+        .width = (float)pass->extent.width,
+        .height = -(float)pass->extent.height,
+        .minDepth = 0.0f,
+        .maxDepth = 1.0f
+    };
+    const VkRect2D scissor = { .offset = { 0, 0 }, .extent = pass->extent };
+
+    vkCmdBeginRendering(commandBuffer, &renderingInfo);
+
+    VANILLA_VK_bindSceneState(commandBuffer, &pass->push, &viewport, &scissor);
+    for (uint16_t p = 0; p < vulkan.pipelineCount && p < 64; p++) {
+        if (!VANILLA_VK_isHdrPipeline(p) || ((pass->pipelineMask >> p) & 1u) == 0) { continue; }
+        if (!VANILLA_VK_hasSolidDraws(p)) { continue; }
+        vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, vulkan.pipelines[p]);
+        VANILLA_VK_drawSolid(commandBuffer, p);
+    }
+
+    if (pass->drawSky) {
+        VANILLA_VK_recordSkyFor(commandBuffer, pass->direction, pass->up, pass->fov,
+                                (float)pass->extent.width / (float)pass->extent.height, pass->perspective);
+    }
+
+    VANILLA_VK_bindSceneState(commandBuffer, &pass->push, &viewport, &scissor);   /* the sky bound its own layout */
+    for (uint16_t p = 0; p < vulkan.pipelineCount && p < 64; p++) {
+        if (!VANILLA_VK_isHdrPipeline(p) || ((pass->pipelineMask >> p) & 1u) == 0) { continue; }
+        if (VANILLA_VK_indirectCount(p, VANILLA_ALPHAMODE_BLEND) == 0 && !VANILLA_VK_debrisDraws(p, VANILLA_ALPHAMODE_BLEND)) { continue; }
+        vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, vulkan.pipelines[p]);
+        VANILLA_VK_drawBlend(commandBuffer, p);
+    }
+
+    vkCmdEndRendering(commandBuffer);
+
+    VANILLA_VK_colorBarrier(commandBuffer, pass->hdrImage, false);
 }
 
 int VANILLA_VK_recordCommandBuffer(uint32_t imageIndex, uint32_t activeEntityCount) {
@@ -471,6 +599,7 @@ int VANILLA_VK_recordCommandBuffer(uint32_t imageIndex, uint32_t activeEntityCou
     );
 
     VANILLA_VK_recordSkinning(commandBuffer);   /* deformed meshes before anyone reads vertices */
+    VANILLA_VK_recordDebris(commandBuffer);     /* debris transforms before the shadow / main passes */
     VANILLA_VK_recordComputeDispatches(commandBuffer);
     VANILLA_VK_recordShadowPass(commandBuffer);
 
@@ -551,7 +680,7 @@ int VANILLA_VK_recordCommandBuffer(uint32_t imageIndex, uint32_t activeEntityCou
         .viewProjection = viewProj,
         .aspectRatio = aspect,
         .uioffset = { camera.uioffsetx, camera.uioffsety },
-        ._padding1 = 0,
+        .flags = 0,
         .cameraPosition = { camera.posx, camera.posy, camera.posz }
     };
 
@@ -573,6 +702,10 @@ int VANILLA_VK_recordCommandBuffer(uint32_t imageIndex, uint32_t activeEntityCou
         .maxDepth = 1.0f
     };
     VkRect2D scissor = { .offset = {0, 0}, .extent = vulkan.swapchainExtent };
+
+    /* Capture cameras first: anything the main camera draws this frame (UI showing a capture) samples their
+       finished images. Each culls its own lists; the main camera culls again below. */
+    VANILLA_VK_recordCaptures(commandBuffer);
 
     /* GPU frustum culling for the main camera (the shadow passes culled their own lists already). */
     VANILLA_VK_cullPass(commandBuffer, &campush.viewProjection, false);
@@ -735,6 +868,12 @@ int VANILLA_VK_recordCommandBuffer(uint32_t imageIndex, uint32_t activeEntityCou
         };
 
         for (uint16_t pipelineIndex = 0; pipelineIndex < vulkan.pipelineCount; pipelineIndex++) {
+            if (!VANILLA_VK_mainDraws(pipelineIndex)) {
+                /* Not drawn by the main camera: the post-processing shaders still sample its image -> clear it. */
+                VANILLA_VK_clearPipelineImage(commandBuffer, pipelineIndex);
+                continue;
+            }
+
             VANILLA_VK_recordPipelinePass(
                 commandBuffer,
                 pipelineIndex,

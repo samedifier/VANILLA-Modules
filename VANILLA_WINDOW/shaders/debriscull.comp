@@ -1,0 +1,44 @@
+#version 450
+/*
+ * GPU debris culling (vanilla_window_vulkan_debris.c): one invocation per 256-slot chunk. Copies the chunk's draw
+ * command from the template (instanceCount = its used slots) and zeroes the count when the box of its live debris
+ * (debris.comp) is empty or outside the pass's frustum. Runs in every cull pass (main camera, shadow views, captures).
+ */
+
+layout(local_size_x = 64) in;
+
+struct DrawCommand { uint indexCount; uint instanceCount; uint firstIndex; int vertexOffset; uint firstInstance; };
+
+layout(set = 0, binding = 0, std430) readonly buffer ChunkBounds { uint bounds[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Template { DrawCommand templateCmds[]; };
+layout(set = 0, binding = 2, std430) writeonly buffer Output { DrawCommand outCmds[]; };
+
+layout(push_constant, std430) uniform Push {
+    vec4 planes[6];      /* inside = positive */
+    uint chunkCount;
+    uint maxOffset;
+} pc;
+
+float fromOrdered(uint u) {
+    return uintBitsToFloat((u & 0x80000000u) != 0u ? (u & 0x7FFFFFFFu) : ~u);
+}
+
+void main() {
+    const uint c = gl_GlobalInvocationID.x;
+    if (c >= pc.chunkCount) { return; }
+    DrawCommand cmd = templateCmds[c];
+
+    const uvec3 lo = uvec3(bounds[c * 3u], bounds[c * 3u + 1u], bounds[c * 3u + 2u]);
+    const uvec3 hi = uvec3(bounds[pc.maxOffset + c * 3u], bounds[pc.maxOffset + c * 3u + 1u], bounds[pc.maxOffset + c * 3u + 2u]);
+    bool visible = all(lessThanEqual(lo, hi));
+    if (visible) {
+        const vec3 mn = vec3(fromOrdered(lo.x), fromOrdered(lo.y), fromOrdered(lo.z));
+        const vec3 mx = vec3(fromOrdered(hi.x), fromOrdered(hi.y), fromOrdered(hi.z));
+        for (int p = 0; p < 6 && visible; p++) {   /* the box corner farthest along the plane normal */
+            const vec3 corner = mix(mn, mx, greaterThanEqual(pc.planes[p].xyz, vec3(0.0)));
+            visible = dot(pc.planes[p].xyz, corner) + pc.planes[p].w >= 0.0;
+        }
+    }
+    if (!visible) { cmd.instanceCount = 0u; }
+    outCmds[c] = cmd;
+}

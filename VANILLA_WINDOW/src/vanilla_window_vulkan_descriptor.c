@@ -79,12 +79,12 @@ int VANILLA_CreateDescriptorSetLayout(void) {
 
     bindings[VANILLA_BINDING_SHADOW_MAP].binding = VANILLA_BINDING_SHADOW_MAP;
     bindings[VANILLA_BINDING_SHADOW_MAP].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    bindings[VANILLA_BINDING_SHADOW_MAP].descriptorCount = 1;
+    bindings[VANILLA_BINDING_SHADOW_MAP].descriptorCount = 1 + captureCameraLimit;   /* [0] main camera, [1 + k] capture camera k */
     bindings[VANILLA_BINDING_SHADOW_MAP].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
 
     bindings[VANILLA_BINDING_SHADOW_DEPTH].binding = VANILLA_BINDING_SHADOW_DEPTH;
     bindings[VANILLA_BINDING_SHADOW_DEPTH].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    bindings[VANILLA_BINDING_SHADOW_DEPTH].descriptorCount = 1;
+    bindings[VANILLA_BINDING_SHADOW_DEPTH].descriptorCount = 1 + captureCameraLimit;
     bindings[VANILLA_BINDING_SHADOW_DEPTH].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
 
     bindings[VANILLA_BINDING_LOCAL_SHADOW_MAP].binding = VANILLA_BINDING_LOCAL_SHADOW_MAP;
@@ -109,7 +109,7 @@ int VANILLA_CreateDescriptorSetLayout(void) {
 
     bindings[VANILLA_BINDING_AERIAL].binding = VANILLA_BINDING_AERIAL;
     bindings[VANILLA_BINDING_AERIAL].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    bindings[VANILLA_BINDING_AERIAL].descriptorCount = 1;
+    bindings[VANILLA_BINDING_AERIAL].descriptorCount = 1 + captureCameraLimit;
     bindings[VANILLA_BINDING_AERIAL].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
 
     for (uint32_t i = 0; i < vulkan.userBufferCount; i++) {
@@ -185,7 +185,7 @@ int VANILLA_CreateDescriptor(void) {
 
     /* light volume (3) + cascade compare/depth (2) + local compare/depth (2) */
     poolSizes[3].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    poolSizes[3].descriptorCount = 10;  /* light volume 3, shadows 4, environment 3 */
+    poolSizes[3].descriptorCount = 10 + 3 * captureCameraLimit;  /* light volume 3, shadows 4, environment 3 + capture cameras' shadow / aerial arrays */
 
     poolSizes[1].type = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
     poolSizes[1].descriptorCount = textureLimit;
@@ -394,23 +394,31 @@ int VANILLA_CreateDescriptor(void) {
     writes[VANILLA_BINDING_LIGHT_VOLUME].descriptorCount = 3;
     writes[VANILLA_BINDING_LIGHT_VOLUME].pImageInfo = lightVolumeInfos;
 
+    /* Shadow maps / aerial volumes are arrays: [0] main camera, [1 + k] capture camera k. Every element starts
+       as the main camera's; capture cameras with their own write theirs afterwards (captureWriteDescriptors). */
+    const uint32_t cameraSlots = 1 + captureCameraLimit;
+
     VkDescriptorImageInfo shadowCompareInfo;
     VkDescriptorImageInfo shadowDepthInfo;
     VANILLA_VK_getShadowImageInfos(&shadowCompareInfo, &shadowDepthInfo);
+
+    VkDescriptorImageInfo shadowCompareInfos[cameraSlots];
+    VkDescriptorImageInfo shadowDepthInfos[cameraSlots];
+    for (uint32_t i = 0; i < cameraSlots; i++) { shadowCompareInfos[i] = shadowCompareInfo; shadowDepthInfos[i] = shadowDepthInfo; }
 
     writes[VANILLA_BINDING_SHADOW_MAP].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     writes[VANILLA_BINDING_SHADOW_MAP].dstSet = vulkan.descriptorSet;
     writes[VANILLA_BINDING_SHADOW_MAP].dstBinding = VANILLA_BINDING_SHADOW_MAP;
     writes[VANILLA_BINDING_SHADOW_MAP].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    writes[VANILLA_BINDING_SHADOW_MAP].descriptorCount = 1;
-    writes[VANILLA_BINDING_SHADOW_MAP].pImageInfo = &shadowCompareInfo;
+    writes[VANILLA_BINDING_SHADOW_MAP].descriptorCount = cameraSlots;
+    writes[VANILLA_BINDING_SHADOW_MAP].pImageInfo = shadowCompareInfos;
 
     writes[VANILLA_BINDING_SHADOW_DEPTH].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     writes[VANILLA_BINDING_SHADOW_DEPTH].dstSet = vulkan.descriptorSet;
     writes[VANILLA_BINDING_SHADOW_DEPTH].dstBinding = VANILLA_BINDING_SHADOW_DEPTH;
     writes[VANILLA_BINDING_SHADOW_DEPTH].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    writes[VANILLA_BINDING_SHADOW_DEPTH].descriptorCount = 1;
-    writes[VANILLA_BINDING_SHADOW_DEPTH].pImageInfo = &shadowDepthInfo;
+    writes[VANILLA_BINDING_SHADOW_DEPTH].descriptorCount = cameraSlots;
+    writes[VANILLA_BINDING_SHADOW_DEPTH].pImageInfo = shadowDepthInfos;
 
     VkDescriptorImageInfo localCompareInfo;
     VkDescriptorImageInfo localDepthInfo;
@@ -449,12 +457,15 @@ int VANILLA_CreateDescriptor(void) {
     writes[VANILLA_BINDING_BRDF_LUT].descriptorCount = 1;
     writes[VANILLA_BINDING_BRDF_LUT].pImageInfo = &brdfLutInfo;
 
+    VkDescriptorImageInfo aerialInfos[cameraSlots];
+    for (uint32_t i = 0; i < cameraSlots; i++) { aerialInfos[i] = aerialInfo; }
+
     writes[VANILLA_BINDING_AERIAL].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     writes[VANILLA_BINDING_AERIAL].dstSet = vulkan.descriptorSet;
     writes[VANILLA_BINDING_AERIAL].dstBinding = VANILLA_BINDING_AERIAL;
     writes[VANILLA_BINDING_AERIAL].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    writes[VANILLA_BINDING_AERIAL].descriptorCount = 1;
-    writes[VANILLA_BINDING_AERIAL].pImageInfo = &aerialInfo;
+    writes[VANILLA_BINDING_AERIAL].descriptorCount = cameraSlots;
+    writes[VANILLA_BINDING_AERIAL].pImageInfo = aerialInfos;
 
     for (uint32_t i = 0; i < vulkan.userBufferCount; i++) {
         writes[VANILLA_BINDING_USER_BUFFERS + i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -472,6 +483,8 @@ int VANILLA_CreateDescriptor(void) {
         0,
         NULL
     );
+
+    VANILLA_VK_captureWriteDescriptors();   /* capture cameras created before the first frame */
 
     return 0;
 }
@@ -649,4 +662,88 @@ void VANILLA_CleanupPostProcessingDescriptor(void) {
         );
         vulkan.postProcessingDescriptorSetLayout = VK_NULL_HANDLE;
     }
+}
+
+/*
+ * Textures and samplers created / destroyed after the descriptor sets exist (runtime asset loading): rewrite their
+ * array element in the graphics set and the compute set. Bindings 5 / 6 are UPDATE_AFTER_BIND + PARTIALLY_BOUND.
+ * The caller makes sure no submitted work still uses the slot (texture upload / sampler paths wait for the queue).
+ * Before the sets exist this does nothing: VANILLA_CreateDescriptor writes every slot on the first frame.
+ */
+/*
+ * Graphics set, camera index `cameraSlot` (1 + capture slot) of the shadow map / shadow depth / aerial arrays.
+ * NULL = the main camera's image again. Caller made sure no frame in flight uses the set (queue idle).
+ */
+void VANILLA_VK_writeCameraSlotDescriptors(uint32_t cameraSlot, const VkDescriptorImageInfo* shadowCompare,
+                                           const VkDescriptorImageInfo* shadowDepth, const VkDescriptorImageInfo* aerial) {
+    if (vulkan.descriptorSet == VK_NULL_HANDLE || cameraSlot == 0 || cameraSlot > captureCameraLimit) { return; }
+
+    VkDescriptorImageInfo mainCompare, mainDepth, envSpecular, brdf, mainAerial;
+    VANILLA_VK_getShadowImageInfos(&mainCompare, &mainDepth);
+    VANILLA_VK_getEnvironmentImageInfos(&envSpecular, &brdf, &mainAerial);
+
+    const VkDescriptorImageInfo* infos[3] = {
+        shadowCompare != NULL ? shadowCompare : &mainCompare,
+        shadowDepth   != NULL ? shadowDepth   : &mainDepth,
+        aerial        != NULL ? aerial        : &mainAerial
+    };
+    const uint32_t bindings[3] = { VANILLA_BINDING_SHADOW_MAP, VANILLA_BINDING_SHADOW_DEPTH, VANILLA_BINDING_AERIAL };
+
+    VkWriteDescriptorSet writes[3];
+    for (uint32_t i = 0; i < 3; i++) {
+        writes[i] = (VkWriteDescriptorSet){
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = vulkan.descriptorSet,
+            .dstBinding = bindings[i],
+            .dstArrayElement = cameraSlot,
+            .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            .pImageInfo = infos[i]
+        };
+    }
+    vkUpdateDescriptorSets(vulkan.device, 3, writes, 0, NULL);
+}
+
+static void VANILLA_VK_writeImageArrayElement(uint32_t binding, VkDescriptorType type, uint32_t slot, const VkDescriptorImageInfo* info) {
+    VkWriteDescriptorSet writes[2];
+    uint32_t count = 0;
+
+    const VkDescriptorSet sets[2] = { vulkan.descriptorSet, vulkan.computeDescriptorSet };
+    for (uint32_t i = 0; i < 2; i++) {
+        if (sets[i] == VK_NULL_HANDLE) { continue; }
+        writes[count++] = (VkWriteDescriptorSet){
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = sets[i],
+            .dstBinding = binding,
+            .dstArrayElement = slot,
+            .descriptorCount = 1,
+            .descriptorType = type,
+            .pImageInfo = info
+        };
+    }
+
+    if (count > 0) { vkUpdateDescriptorSets(vulkan.device, count, writes, 0, NULL); }
+}
+
+void VANILLA_VK_updateTextureDescriptor(uint32_t slot) {
+    if (vulkan.textureInfos == NULL || vulkan.textureInfos == VANILLA_MAP_FAILED || slot >= textureLimit) { return; }
+
+    VANILLA_Texture* texture = &vulkan.textures[slot];
+    vulkan.textureInfos[slot].imageView = (texture->isValid && texture->imageView != VK_NULL_HANDLE)
+        ? texture->imageView : vulkan.defaultTexture.imageView;
+
+    VANILLA_VK_writeImageArrayElement(5, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, slot, &vulkan.textureInfos[slot]);
+}
+
+void VANILLA_VK_updateSamplerDescriptor(uint32_t slot) {
+    if (vulkan.samplerInfos == NULL || vulkan.samplerInfos == VANILLA_MAP_FAILED || slot >= samplerLimit) { return; }
+
+    vulkan.samplerInfos[slot].sampler = vulkan.samplers[slot] != VK_NULL_HANDLE ? vulkan.samplers[slot] : vulkan.defaultSampler;
+
+    VANILLA_VK_writeImageArrayElement(6, VK_DESCRIPTOR_TYPE_SAMPLER, slot, &vulkan.samplerInfos[slot]);
+}
+
+/* Do the descriptor sets exist yet (first frame recorded)? */
+bool VANILLA_VK_descriptorsCreated(void) {
+    return vulkan.textureInfos != NULL && vulkan.textureInfos != VANILLA_MAP_FAILED && vulkan.descriptorSet != VK_NULL_HANDLE;
 }

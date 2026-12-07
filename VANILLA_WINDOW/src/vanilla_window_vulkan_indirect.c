@@ -35,6 +35,8 @@
  *     pipeline's segment that can grow at both ends: inserting at either end is O(1)
  *     (ANYCORE hands out descending slots, so new entities land at the front), and a
  *     middle insert/remove only shifts the shorter side;
+ *   - pipelines with drawInCreationOrder keep the order entities JOINED the list (oldest first):
+ *     same region, sorted by a sequence number given on insert (new ones go to the back, O(1));
  *   - all other pipelines append and swap-remove (O(1)).
  *
  * Indices stored in slotToDense / denseToSlot are absolute within the segment;
@@ -89,6 +91,9 @@ static uint32_t* regionStart = NULL;    /* per list, first used index in the seg
 static uint32_t* dirtyMin   = NULL;     /* per list, UINT32_MAX = clean */
 static uint32_t* dirtyMax   = NULL;     /* per list, inclusive          */
 static bool*     keepOrder  = NULL;     /* per list (preserveDrawOrder, opaque lists only) */
+static bool*     byJoin     = NULL;     /* per list: keepOrder by join sequence (drawInCreationOrder) */
+static uint32_t* slotSequence = NULL;   /* per slot: join sequence in a byJoin list */
+static uint32_t  nextSequence = 1;
 
 static VkDeviceSize commandBufferSize = 0;
 
@@ -172,11 +177,20 @@ static bool addToPipeline(uint16_t p, uint32_t slot, const VkDrawIndexedIndirect
         uint32_t start = regionStart[p];
         const uint32_t count = counts[p];
 
-        /* Binary search: position k keeps the region sorted by slot. */
+        /* Binary search: position k keeps the region sorted by slot (or by join sequence: k = count, the back). */
         uint32_t lo = 0, hi = count;
-        while (lo < hi) {
-            uint32_t mid = lo + (hi - lo) / 2;
-            if (slots[start + mid] < slot) { lo = mid + 1; } else { hi = mid; }
+        if (byJoin[p]) {
+            slotSequence[slot] = nextSequence++;
+            while (lo < hi) {
+                uint32_t mid = lo + (hi - lo) / 2;
+                if (slotSequence[slots[start + mid]] < slotSequence[slot]) { lo = mid + 1; } else { hi = mid; }
+            }
+        }
+        else {
+            while (lo < hi) {
+                uint32_t mid = lo + (hi - lo) / 2;
+                if (slots[start + mid] < slot) { lo = mid + 1; } else { hi = mid; }
+            }
         }
         const uint32_t k = lo;
 
@@ -266,6 +280,10 @@ void VANILLA_VK_indirectSet(uint32_t slot, int32_t pipeline, const VkDrawIndexed
         target = (uint16_t)((uint32_t)pipeline * VANILLA_INDIRECT_MODES);
         addToPipeline(target, slot, cmd);
     }
+}
+
+uint32_t VANILLA_VK_indirectAlphaMode(uint32_t slot) {
+    return (slotAlphaMode != NULL && slot < entityCapacity) ? slotAlphaMode[slot] : 0u;
 }
 
 /* Alpha mode of an entity's material; the caller refreshes the entity afterwards. */
@@ -546,6 +564,8 @@ int VANILLA_VK_initIndirectBuffer(void) {
     dirtyMin     = VANILLA_mmap(sizeof(uint32_t) * listCount);
     dirtyMax     = VANILLA_mmap(sizeof(uint32_t) * listCount);
     keepOrder    = VANILLA_mmap(sizeof(bool) * listCount);
+    byJoin       = VANILLA_mmap(sizeof(bool) * listCount);
+    slotSequence = VANILLA_mmap(sizeof(uint32_t) * entityCapacity);
 
     sortCapacity = alphaListCapacity[1] < entityCapacity ? alphaListCapacity[1] : entityCapacity;
     sortEntries  = VANILLA_mmap(sizeof(VANILLA_SortEntry) * sortCapacity);
@@ -559,7 +579,7 @@ int VANILLA_VK_initIndirectBuffer(void) {
         slotPipeline == VANILLA_MAP_FAILED || counts      == VANILLA_MAP_FAILED ||
         dirtyMin     == VANILLA_MAP_FAILED || dirtyMax    == VANILLA_MAP_FAILED ||
         regionStart  == VANILLA_MAP_FAILED ||
-        keepOrder    == VANILLA_MAP_FAILED) {
+        keepOrder    == VANILLA_MAP_FAILED || byJoin      == VANILLA_MAP_FAILED || slotSequence == VANILLA_MAP_FAILED) {
         goto fail;
     }
 
@@ -576,7 +596,8 @@ int VANILLA_VK_initIndirectBuffer(void) {
         counts[l]    = 0;
         dirtyMin[l]  = UINT32_MAX;
         dirtyMax[l]  = UINT32_MAX;
-        keepOrder[l] = (mode == VANILLA_ALPHAMODE_OPAQUE) && (pipelineInfos != NULL) && pipelineInfos[p].preserveDrawOrder;
+        byJoin[l]    = (mode == VANILLA_ALPHAMODE_OPAQUE) && (pipelineInfos != NULL) && pipelineInfos[p].drawInCreationOrder;
+        keepOrder[l] = byJoin[l] || ((mode == VANILLA_ALPHAMODE_OPAQUE) && (pipelineInfos != NULL) && pipelineInfos[p].preserveDrawOrder);
 
         /* Ordered lists start in the middle so they can grow both ways. */
         regionStart[l] = keepOrder[l] ? listCapacity[l] / 2 : 0;
@@ -631,6 +652,8 @@ void VANILLA_VK_cleanupIndirectBuffer(void) {
     VANILLA_INDIRECT_UNMAP(dirtyMin,  sizeof(uint32_t) * listCount);
     VANILLA_INDIRECT_UNMAP(dirtyMax,  sizeof(uint32_t) * listCount);
     VANILLA_INDIRECT_UNMAP(keepOrder, sizeof(bool) * listCount);
+    VANILLA_INDIRECT_UNMAP(byJoin, sizeof(bool) * listCount);
+    VANILLA_INDIRECT_UNMAP(slotSequence, sizeof(uint32_t) * entityCapacity);
     VANILLA_INDIRECT_UNMAP(sortEntries,  sizeof(VANILLA_SortEntry) * sortCapacity);
     VANILLA_INDIRECT_UNMAP(sortCommands, sizeof(VkDrawIndexedIndirectCommand) * sortCapacity);
     VANILLA_INDIRECT_UNMAP(sortSlots,    sizeof(uint32_t) * sortCapacity);

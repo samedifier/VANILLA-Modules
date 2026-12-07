@@ -807,35 +807,33 @@ void VANILLA_VK_fillLocalShadowInfo(VANILLA_GPULightingInfo* info) {
  * Computes the cascades for this frame and writes them into the lighting info.
  * info == NULL or shadowLight == NULL: shadows off this frame.
  */
-void VANILLA_VK_fillShadowInfo(VANILLA_GPULightingInfo* info, const VANILLA_GPULight* shadowLight, uint32_t shadowDirectional, float sourceSize) {
-    shadowActive = false;
+/* Shadow light of this frame (fillShadowInfo): capture cameras fit their own cascades to the same light. */
+static Vec3f cachedLightDirection = { 0.0f, -1.0f, 0.0f };
 
-    if (info == NULL) { return; }
-
-    info->shadowDirectional = UINT32_MAX;
-    info->cascadeCount      = 0;
-
-    if (!shadowsSupported || shadowLight == NULL || shadowPipeline == VK_NULL_HANDLE) { return; }
-
+/*
+ * Stable cascades for any camera: practical splits of [near, min(far, shadowDistance)], each slice in a
+ * bounding sphere (radius quantized), light-space ortho box snapped to whole texels.
+ * Returns false when the range is empty.
+ */
+static bool VANILLA_VK_fitCascades(const VANILLA_CameraView* cam, Vec3f lightDirection,
+                                   mat4* outViewProj, float* outSplits, float* outRadius,
+                                   Vec3f* outForward, float* outFar) {
     /* Camera basis (same as VANILLA_MATH_lookAt). */
-    const Vec3f eye     = v3(camera.posx, camera.posy, camera.posz);
-    const Vec3f forward = v3norm(v3(camera.targetx, camera.targety, camera.targetz));
-    const Vec3f right   = v3norm(v3cross(forward, v3(camera.upx, camera.upy, camera.upz)));
+    const Vec3f eye     = cam->position;
+    const Vec3f forward = v3norm(cam->direction);
+    const Vec3f right   = v3norm(v3cross(forward, cam->up));
     const Vec3f up      = v3cross(right, forward);
 
-    const float aspect = (float)vulkan.swapchainExtent.width / (float)vulkan.swapchainExtent.height;
-    const bool  ortho  = (projectionType == VANILLA_PROJECTION_ORTHOGRAPHIC);
-
-    const float nearPlane = camera.nearPlane > 0.0f ? camera.nearPlane : 0.01f;
+    const float nearPlane = cam->nearPlane > 0.0f ? cam->nearPlane : 0.01f;
     float farPlane = shadowDistance;
-    if (camera.farPlane > nearPlane && camera.farPlane < farPlane) { farPlane = camera.farPlane; }
-    if (farPlane <= nearPlane) { return; }
+    if (cam->farPlane > nearPlane && cam->farPlane < farPlane) { farPlane = cam->farPlane; }
+    if (farPlane <= nearPlane) { return false; }
 
-    const float tanV = tanf(camera.fov * 0.5f);
-    const float tanH = tanV * aspect;
+    const float tanV = tanf(cam->fov * 0.5f);
+    const float tanH = tanV * cam->aspect;
 
     /* Light basis: L points where the light travels. */
-    const Vec3f L = v3norm(v3(shadowLight->direction.x, shadowLight->direction.y, shadowLight->direction.z));
+    const Vec3f L = v3norm(lightDirection);
     const Vec3f lightUp = (fabsf(L.y) > 0.99f) ? v3(0.0f, 0.0f, 1.0f) : v3(0.0f, 1.0f, 0.0f);
 
     const float halfRes = (float)shadowResolution * 0.5f;
@@ -856,8 +854,8 @@ void VANILLA_VK_fillShadowInfo(VANILLA_GPULightingInfo* info, const VANILLA_GPUL
 
         for (int k = 0; k < 2; k++) {
             const float d  = depths[k];
-            const float hw = ortho ? orthographicSize * aspect * 0.5f : d * tanH;
-            const float hh = ortho ? orthographicSize * 0.5f          : d * tanV;
+            const float hw = cam->orthographic ? cam->orthographicSize * cam->aspect * 0.5f : d * tanH;
+            const float hh = cam->orthographic ? cam->orthographicSize * 0.5f              : d * tanV;
             const Vec3f center = v3add(eye, v3scale(forward, d));
 
             corners[k * 4 + 0] = v3add(center, v3add(v3scale(right, -hw), v3scale(up, -hh)));
@@ -898,13 +896,51 @@ void VANILLA_VK_fillShadowInfo(VANILLA_GPULightingInfo* info, const VANILLA_GPUL
         proj.m[13] += (roundf(originY) - originY) / halfRes;
         VANILLA_MATH_multiply(&viewProj, &proj, &view);
 
-        cascadeMatrices[c]        = viewProj;
-        info->cascadeViewProj[c]  = viewProj;
-        info->cascadeSplits[c]    = splitFar;
-        info->cascadeRadius[c]    = radius;
+        outViewProj[c] = viewProj;
+        outSplits[c]   = splitFar;
+        outRadius[c]   = radius;
 
         splitNear = splitFar;
     }
+
+    *outForward = forward;
+    *outFar     = farPlane;
+    return true;
+}
+
+/*
+ * Computes the main camera's cascades for this frame and writes them into the lighting info.
+ * info == NULL or shadowLight == NULL: shadows off this frame.
+ */
+void VANILLA_VK_fillShadowInfo(VANILLA_GPULightingInfo* info, const VANILLA_GPULight* shadowLight, uint32_t shadowDirectional, float sourceSize) {
+    shadowActive = false;
+
+    if (info == NULL) { return; }
+
+    info->shadowDirectional = UINT32_MAX;
+    info->cascadeCount      = 0;
+
+    if (!shadowsSupported || shadowLight == NULL || shadowPipeline == VK_NULL_HANDLE) { return; }
+
+    const VANILLA_CameraView view = {
+        .position  = v3(camera.posx, camera.posy, camera.posz),
+        .direction = v3(camera.targetx, camera.targety, camera.targetz),
+        .up        = v3(camera.upx, camera.upy, camera.upz),
+        .fov       = camera.fov,
+        .aspect    = (float)vulkan.swapchainExtent.width / (float)vulkan.swapchainExtent.height,
+        .orthographic     = projectionType == VANILLA_PROJECTION_ORTHOGRAPHIC,
+        .orthographicSize = orthographicSize,
+        .nearPlane = camera.nearPlane,
+        .farPlane  = camera.farPlane
+    };
+
+    const Vec3f lightDirection = v3(shadowLight->direction.x, shadowLight->direction.y, shadowLight->direction.z);
+
+    Vec3f forward;
+    float farPlane;
+    if (!VANILLA_VK_fitCascades(&view, lightDirection, cascadeMatrices, info->cascadeSplits, info->cascadeRadius, &forward, &farPlane)) { return; }
+
+    for (uint32_t c = 0; c < shadowCascadeCount; c++) { info->cascadeViewProj[c] = cascadeMatrices[c]; }
 
     info->shadowDirectional = shadowDirectional;
     info->cascadeCount      = shadowCascadeCount;
@@ -913,9 +949,10 @@ void VANILLA_VK_fillShadowInfo(VANILLA_GPULightingInfo* info, const VANILLA_GPUL
     info->cameraForward     = forward;
     info->shadowDistance    = farPlane;
     info->lightSize         = tanf(sourceSize * 0.5f);
-    info->casterMargin      = margin;
+    info->casterMargin      = VANILLA_SHADOW_CASTER_MARGIN;
     info->blendRange        = VANILLA_SHADOW_BLEND_RANGE;
 
+    cachedLightDirection = lightDirection;
     shadowActive = true;
 }
 
@@ -1021,7 +1058,7 @@ static void VANILLA_VK_renderDepthLayer(VkCommandBuffer commandBuffer, VkImageVi
             if (!pipelineInfos[p].castShadows) { continue; }
 
             const uint32_t drawCount = VANILLA_VK_indirectCount(p, mode);
-            if (drawCount == 0) { continue; }
+            if (drawCount == 0 && !VANILLA_VK_debrisDraws(p, (uint32_t)mode)) { continue; }
 
             if (!bound) {
                 vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -1064,4 +1101,96 @@ void VANILLA_VK_recordShadowPass(VkCommandBuffer commandBuffer) {
         /* Layers not drawn this frame (spot faces 1-5, disabled lights) are undefined but never sampled. */
         VANILLA_VK_depthBarrier(commandBuffer, localImage, localLayers, false);
     }
+}
+
+/* --------------------------------------------------------- */
+/* Capture cameras: own cascades (v1.2.0)                     */
+/* --------------------------------------------------------- */
+
+/* Same format / resolution / cascade count as the main camera's map; layouts set by the depth pass. */
+int VANILLA_VK_createCameraShadowMap(VANILLA_CameraShadowMap* out) {
+    *out = (VANILLA_CameraShadowMap){0};
+    if (!shadowsSupported || shadowImage == VK_NULL_HANDLE) { return 1; }
+
+    VkImageCreateInfo imageInfo = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+        .imageType = VK_IMAGE_TYPE_2D,
+        .format = shadowFormat,
+        .extent = { shadowExtent, shadowExtent, 1 },
+        .mipLevels = 1,
+        .arrayLayers = shadowLayers,
+        .samples = VK_SAMPLE_COUNT_1_BIT,
+        .tiling = VK_IMAGE_TILING_OPTIMAL,
+        .usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED
+    };
+    if (vkCreateImage(vulkan.device, &imageInfo, NULL, &out->image) != VK_SUCCESS) { out->image = VK_NULL_HANDLE; return 1; }
+
+    VkMemoryRequirements requirements;
+    vkGetImageMemoryRequirements(vulkan.device, out->image, &requirements);
+    out->memory = VANILLA_gmmap(&requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (out->memory == VK_NULL_HANDLE || vkBindImageMemory(vulkan.device, out->image, out->memory, 0) != VK_SUCCESS) {
+        VANILLA_VK_destroyCameraShadowMap(out);
+        return 1;
+    }
+
+    VkImageViewCreateInfo viewInfo = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        .image = out->image,
+        .viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY,
+        .format = shadowFormat,
+        .subresourceRange = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, shadowLayers }
+    };
+    if (vkCreateImageView(vulkan.device, &viewInfo, NULL, &out->arrayView) != VK_SUCCESS) {
+        out->arrayView = VK_NULL_HANDLE;
+        VANILLA_VK_destroyCameraShadowMap(out);
+        return 1;
+    }
+
+    for (uint32_t c = 0; c < shadowLayers; c++) {
+        viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        viewInfo.subresourceRange = (VkImageSubresourceRange){ VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, c, 1 };
+        if (vkCreateImageView(vulkan.device, &viewInfo, NULL, &out->layerViews[c]) != VK_SUCCESS) {
+            out->layerViews[c] = VK_NULL_HANDLE;
+            VANILLA_VK_destroyCameraShadowMap(out);
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
+void VANILLA_VK_destroyCameraShadowMap(VANILLA_CameraShadowMap* map) {
+    for (uint32_t c = 0; c < VANILLA_SHADOW_MAX_CASCADES; c++) {
+        if (map->layerViews[c] != VK_NULL_HANDLE) { vkDestroyImageView(vulkan.device, map->layerViews[c], NULL); }
+    }
+    if (map->arrayView != VK_NULL_HANDLE) { vkDestroyImageView(vulkan.device, map->arrayView, NULL); }
+    if (map->image != VK_NULL_HANDLE)     { vkDestroyImage(vulkan.device, map->image, NULL); }
+    if (map->memory != VK_NULL_HANDLE)    { VANILLA_gmunmap(map->memory); }
+    *map = (VANILLA_CameraShadowMap){0};
+}
+
+/*
+ * Fits cascades to a capture camera (same light as the main camera this frame) and renders its depth
+ * layers. False when there is no shadowed sun this frame: render without sun shadows.
+ */
+bool VANILLA_VK_recordCameraShadows(VkCommandBuffer commandBuffer, VANILLA_CameraShadowMap* map, const VANILLA_CameraView* view, VANILLA_GPUCameraCascades* outCascades) {
+    if (!shadowActive || map == NULL || map->image == VK_NULL_HANDLE || shadowPipeline == VK_NULL_HANDLE) { return false; }
+
+    *outCascades = (VANILLA_GPUCameraCascades){0};
+    if (!VANILLA_VK_fitCascades(view, cachedLightDirection, outCascades->viewProj, outCascades->splits,
+                                outCascades->radius, &outCascades->forward, &outCascades->distance)) { return false; }
+
+    VANILLA_VK_depthBarrier(commandBuffer, map->image, shadowLayers, true);
+    for (uint32_t c = 0; c < shadowLayers; c++) {
+        VANILLA_VK_renderDepthLayer(commandBuffer, map->layerViews[c], shadowExtent, &outCascades->viewProj[c]);
+    }
+    VANILLA_VK_depthBarrier(commandBuffer, map->image, shadowLayers, false);
+    return true;
+}
+
+void VANILLA_VK_getCameraShadowImageInfos(const VANILLA_CameraShadowMap* map, VkDescriptorImageInfo* outCompare, VkDescriptorImageInfo* outDepth) {
+    *outCompare = (VkDescriptorImageInfo){ shadowCompareSampler, map->arrayView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+    *outDepth   = (VkDescriptorImageInfo){ shadowDepthSampler,   map->arrayView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
 }

@@ -1,0 +1,20 @@
+/*
+ * VANILLA Modules
+ * Copyright (C) 2026 Samed
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License, version 2 only,
+ * as published by the Free Software Foundation.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+ *
+ * See the LICENSE file for the full license text.
+ */
+
+/* Contact solver, 4 lanes (SSE2: every x86-64 CPU). */
+#if defined(__x86_64__)
+#define PS_W 4
+#include "phys_solve.inc"
+#endif

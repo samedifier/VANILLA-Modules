@@ -186,6 +186,12 @@ VANILLA_EXPORT VANILLA_WINDOW_RESULT VANILLA_createSampler(const VANILLA_Sampler
     }
 
     *outSamplerID = (SamplerID){ slot, ++vulkan.samplerGenerations[slot] };
+
+    /* Created after the first frame: write its descriptor once the queue holds no work using the set. */
+    if (VANILLA_VK_descriptorsCreated()) {
+        vkQueueWaitIdle(vulkan.graphicsQueue);
+        VANILLA_VK_updateSamplerDescriptor(slot);
+    }
     return VANILLA_WINDOW_SUCCESS;
 }
 
@@ -194,8 +200,11 @@ VANILLA_EXPORT VANILLA_WINDOW_RESULT VANILLA_destroySampler(SamplerID samplerID)
     if (samplerID.slot >= samplerLimit) { return VANILLA_WINDOW_ERR_INVALID_SAMPLER; }
     if (vulkan.samplerGenerations[samplerID.slot] != samplerID.generation) { return VANILLA_WINDOW_ERR_INVALID_SAMPLER; }
 
+    if (VANILLA_VK_descriptorsCreated()) { vkQueueWaitIdle(vulkan.graphicsQueue); }   /* frames in flight may use it */
+
     vkDestroySampler(vulkan.device, vulkan.samplers[samplerID.slot], NULL);
     vulkan.samplers[samplerID.slot] = VK_NULL_HANDLE;
+    VANILLA_VK_updateSamplerDescriptor(samplerID.slot);   /* back to the default sampler */
 
     vulkan.samplerFreeSlots[vulkan.samplerFreeSlotCount++] = samplerID.slot;
     return VANILLA_WINDOW_SUCCESS;

@@ -4,7 +4,7 @@ VANILLA WINDOW is a rendering module for VANILLA
 
 ## Version
 
-v1.1.0
+v1.2.0
 
 ## Platform
 

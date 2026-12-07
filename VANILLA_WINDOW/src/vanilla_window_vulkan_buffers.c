@@ -116,7 +116,7 @@ int VANILLA_InitializePersistentBuffers(VkDevice device, VkPhysicalDevice physic
     VkMemoryRequirements memRequirements;
 
     uint32_t maxTotalEntities = stream->chunkLimit * CHUNKSIZE;
-    VkDeviceSize transformBufferSize = (VkDeviceSize)maxTotalEntities * sizeof(mat4);
+    VkDeviceSize transformBufferSize = ((VkDeviceSize)maxTotalEntities + debrisLimit) * sizeof(mat4);   /* + debris slots */
 
     bufferInfo.size = transformBufferSize;
     bufferInfo.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;

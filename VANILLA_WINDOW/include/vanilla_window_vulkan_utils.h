@@ -38,6 +38,9 @@ void VANILLA_VK_destroyLogicalDevice(void);
 int VANILLA_VK_createSwapchain(VkSwapchainKHR oldSwapchain);
 int VANILLA_VK_recreateSwapchain(void);
 extern bool VANILLA_VK_swapchainOutOfDate;
+/* The next recreateSwapchain makes the VkSurfaceKHR again too (a swapchain that stays OUT_OF_DATE at its own size:
+   X11 / NVIDIA after the window manager reconfigured the window). */
+extern bool VANILLA_VK_recreateSurfaceNext;
 void VANILLA_VK_destroySwapchain(void);
 
 int VANILLA_VK_createImageViews(void);
@@ -85,6 +88,9 @@ void VANILLA_redoModel(uint32_t modelIndex, void* anycoreModelBuffer, uint32_t v
 
 int VANILLA_CreateDescriptorSetLayout(void);
 int VANILLA_CreateDescriptor(void);
+void VANILLA_VK_updateTextureDescriptor(uint32_t slot);   /* runtime-created / destroyed texture */
+void VANILLA_VK_updateSamplerDescriptor(uint32_t slot);   /* runtime-created / destroyed sampler */
+bool VANILLA_VK_descriptorsCreated(void);
 void VANILLA_CleanupDescriptor(void);
 
 int VANILLA_CreatePostProcessingDescriptorSetLayout(void);
@@ -185,6 +191,62 @@ typedef struct {
 #define VANILLA_LIGHTINGINFO_CPU_SIZE   offsetof(VANILLA_GPULightingInfo, envSH)
 #define VANILLA_LIGHTINGINFO_GPU_SIZE   (sizeof(VANILLA_GPULightingInfo) - VANILLA_LIGHTINGINFO_CPU_SIZE)
 
+/*
+ * Capture cameras with their own sun cascades (v1.2.0): one block per capture camera slot, appended to the
+ * lighting info buffer right after VANILLA_GPULightingInfo (std430: CameraCascades captureCascades[]).
+ */
+typedef struct {
+    mat4     viewProj[VANILLA_SHADOW_MAX_CASCADES];
+    float    splits[VANILLA_SHADOW_MAX_CASCADES];
+    float    radius[VANILLA_SHADOW_MAX_CASCADES];
+    Vec3f    forward;
+    float    distance;
+} VANILLA_GPUCameraCascades;
+
+_Static_assert(sizeof(VANILLA_GPUCameraCascades) == 304, "VANILLA_GPUCameraCascades must match the std430 CameraCascades (304 bytes)");
+
+#define VANILLA_LIGHTINGINFO_CAPTURE_OFFSET  sizeof(VANILLA_GPULightingInfo)   /* 5024, 16-byte aligned */
+
+/* A capture camera's own sun cascades (shadow.c) */
+typedef struct {
+    VkImage        image;
+    VkDeviceMemory memory;
+    VkImageView    arrayView;
+    VkImageView    layerViews[VANILLA_SHADOW_MAX_CASCADES];
+} VANILLA_CameraShadowMap;
+
+typedef struct {
+    Vec3f position, direction, up;
+    float fov;                 /* radians */
+    float aspect;
+    bool  orthographic;
+    float orthographicSize;
+    float nearPlane, farPlane;
+} VANILLA_CameraView;
+
+int  VANILLA_VK_createCameraShadowMap(VANILLA_CameraShadowMap* out);
+void VANILLA_VK_destroyCameraShadowMap(VANILLA_CameraShadowMap* map);
+bool VANILLA_VK_recordCameraShadows(VkCommandBuffer commandBuffer, VANILLA_CameraShadowMap* map, const VANILLA_CameraView* view, VANILLA_GPUCameraCascades* outCascades);
+void VANILLA_VK_getCameraShadowImageInfos(const VANILLA_CameraShadowMap* map, VkDescriptorImageInfo* outCompare, VkDescriptorImageInfo* outDepth);
+
+/* A capture camera's own aerial perspective volume (env.c) */
+typedef struct {
+    VkImage         image;
+    VkDeviceMemory  memory;
+    VkImageView     view;
+    VkDescriptorSet computeSet;   /* aerial compute: atmosphere, LUTs, this volume as storage */
+} VANILLA_CameraAerial;
+
+int  VANILLA_VK_createCameraAerial(VANILLA_CameraAerial* out);
+void VANILLA_VK_destroyCameraAerial(VANILLA_CameraAerial* aerial);
+bool VANILLA_VK_recordCameraAerial(VkCommandBuffer commandBuffer, VANILLA_CameraAerial* aerial, const VANILLA_CameraView* view);
+void VANILLA_VK_getCameraAerialInfo(const VANILLA_CameraAerial* aerial, VkDescriptorImageInfo* outInfo);
+
+/* capture.c: writes capture cameras' own shadow maps / aerial volumes into the graphics set's arrays */
+void VANILLA_VK_captureWriteDescriptors(void);
+void VANILLA_VK_writeCameraSlotDescriptors(uint32_t cameraSlot, const VkDescriptorImageInfo* shadowCompare,
+                                           const VkDescriptorImageInfo* shadowDepth, const VkDescriptorImageInfo* aerial);
+
 _Static_assert(offsetof(VANILLA_GPULightingInfo, envSH) % 256 == 0,
                "LightingInfo GPU part must start at a 256-byte boundary (storage buffer offset alignment)");
 
@@ -210,6 +272,35 @@ VkImage VANILLA_VK_fxaaInputImage(uint16_t pipeline);
 VkImageView VANILLA_VK_fxaaInputView(uint16_t pipeline);
 void VANILLA_VK_colorBarrier(VkCommandBuffer commandBuffer, VkImage image, bool toAttachment);
 void VANILLA_VK_beginFullscreen(VkCommandBuffer commandBuffer, VkImageView view);
+void VANILLA_VK_beginFullscreenExtent(VkCommandBuffer commandBuffer, VkImageView view, VkExtent2D extent);
+
+/* Capture cameras (v1.2.0) */
+uint32_t VANILLA_VK_hdrGeneration(void);
+VkDescriptorSetLayout VANILLA_VK_hdrSetLayout(void);
+void VANILLA_VK_writeToneSet(VkDescriptorSet set, VkImageView hdrView);
+void VANILLA_VK_recordToneMapSet(VkCommandBuffer commandBuffer, VkDescriptorSet set, VkExtent2D extent);
+bool VANILLA_VK_recordSkyFor(VkCommandBuffer commandBuffer, Vec3f direction, Vec3f up, float fov, float aspect, bool perspective);
+void VANILLA_VK_cullPassEx(VkCommandBuffer commandBuffer, const mat4* viewProj, bool shadowPass, bool allowOcclusion);
+
+typedef struct {
+    VkImage     hdrImage;
+    VkImageView hdrView;
+    VkImage     depthImage;
+    VkImageView depthView;
+    VkExtent2D  extent;
+    uint64_t    pipelineMask;
+    VkClearColorValue clearColor;
+    VANILLA_CameraPush push;
+    bool  drawSky;
+    Vec3f direction;
+    Vec3f up;
+    float fov;
+    bool  perspective;
+} VANILLA_CapturePass;
+
+void VANILLA_VK_recordCaptureScene(VkCommandBuffer commandBuffer, const VANILLA_CapturePass* pass);
+void VANILLA_VK_recordCaptures(VkCommandBuffer commandBuffer);   /* capture.c: every due capture camera */
+void VANILLA_VK_destroyCaptures(void);
 
 void VANILLA_VK_initAntiAliasing(void);
 int  VANILLA_VK_applyAntiAliasingChanges(void);
@@ -273,6 +364,18 @@ int      VANILLA_VK_initSkinning(void);
 void     VANILLA_VK_destroySkinning(void);
 void     VANILLA_VK_recordSkinning(VkCommandBuffer commandBuffer);
 uint32_t VANILLA_VK_skinnedVertexOffset(uint32_t slot);   /* UINT32_MAX = not skinned */
+
+/* GPU debris (vanilla_window_vulkan_debris.c): slots above the entity range of the transform / material slot buffers */
+extern uint32_t debrisLimit;
+int      VANILLA_VK_initDebris(void);
+void     VANILLA_VK_destroyDebris(void);
+void     VANILLA_VK_recordDebris(VkCommandBuffer commandBuffer);
+bool     VANILLA_VK_debrisDraws(uint16_t pipeline, uint32_t mode);
+void     VANILLA_VK_drawDebris(VkCommandBuffer commandBuffer, uint16_t pipeline, uint32_t mode);   /* pipeline bound */
+uint32_t VANILLA_VK_indirectAlphaMode(uint32_t slot);
+void     VANILLA_VK_debrisCull(VkCommandBuffer commandBuffer, const float planes[6][4]);   /* in cullPassEx */
+void     VANILLA_VK_debrisCullReset(void);
+bool     VANILLA_VK_cullModelSphere(uint32_t model, float out[4]);
 
 /* GPU frustum culling (vanilla_window_vulkan_cull.c) */
 int  VANILLA_VK_initCulling(void);
@@ -351,6 +454,7 @@ static inline int VANILLA_VK_init() {
     if (VANILLA_VK_createDepthResources()) { return 1; }
     if (VANILLA_VK_initIndirectBuffer()) { return 1; }
     if (VANILLA_VK_initSkinning()) { return 1; }
+    if (VANILLA_VK_initDebris()) { return 1; }
     if (VANILLA_VK_initCulling()) { return 1; }
     if (VANILLA_VK_createAliveFlagsBuffer()) { return 1; }
     if (VANILLA_VK_initLightning()) { return 1; }

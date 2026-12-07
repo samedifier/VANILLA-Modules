@@ -104,6 +104,11 @@ embed vanilla_window_grid_spv.h \
 compile_shader skinning.comp "$B/skinning.comp.spv" || exit 1
 embed vanilla_window_skinning_spv.h skinning.comp.spv VANILLA_skinningSpv || exit 1
 
+# GPU debris (cosmetic bodies)
+compile_shader debris.comp     "$B/debris.comp.spv"     || exit 1
+compile_shader debriscull.comp "$B/debriscull.comp.spv" || exit 1
+embed vanilla_window_debris_spv.h debris.comp.spv VANILLA_debrisSpv debriscull.comp.spv VANILLA_debrisCullSpv || exit 1
+
 # GPU frustum + occlusion culling (Hi-Z, with an MSAA depth variant)
 compile_shader cull.comp       "$B/cull.comp.spv"        || exit 1
 compile_shader hiz_init.comp   "$B/hiz_init.comp.spv"    || exit 1

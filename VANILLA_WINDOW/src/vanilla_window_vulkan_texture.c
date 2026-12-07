@@ -606,6 +606,10 @@ VANILLA_EXPORT VANILLA_WINDOW_RESULT VANILLA_createTexture(const VANILLA_Texture
     texture->isValid = true;
     *outTextureID = (TextureID){ slot, ++vulkan.textureGenerations[slot] };
 
+    /* Created after the first frame (asset loading): the shaders only see it once its descriptor is written.
+       The upload above waited for the queue, so nothing in flight uses this slot. */
+    VANILLA_VK_updateTextureDescriptor(slot);
+
     return VANILLA_WINDOW_SUCCESS;
 }
 
@@ -617,6 +621,10 @@ VANILLA_EXPORT VANILLA_WINDOW_RESULT VANILLA_destroyTexture(TextureID textureID)
     VANILLA_Texture* texture = &vulkan.textures[textureID.slot];
 
     if (texture->isValid == false) { return VANILLA_WINDOW_ERR_INVALID_TEXTURE; }
+    if (texture->captureOwned) { return VANILLA_WINDOW_ERR_INVALID_TEXTURE; }   /* VANILLA_destroyCaptureCamera frees it */
+
+    /* Frames in flight may still sample it: let them finish before the image goes away. */
+    if (VANILLA_VK_descriptorsCreated()) { vkQueueWaitIdle(vulkan.graphicsQueue); }
 
     vkDestroyImageView(
         vulkan.device,
@@ -638,6 +646,8 @@ VANILLA_EXPORT VANILLA_WINDOW_RESULT VANILLA_destroyTexture(TextureID textureID)
 
     texture->isValid = false;
     vulkan.textureFreeSlots[vulkan.textureFreeSlotCount++] = textureID.slot;
+
+    VANILLA_VK_updateTextureDescriptor(textureID.slot);   /* the slot shows the default texture again */
 
     return VANILLA_WINDOW_SUCCESS;
 }

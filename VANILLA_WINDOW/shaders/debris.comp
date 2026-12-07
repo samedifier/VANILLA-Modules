@@ -1,0 +1,240 @@
+#version 450
+/*
+ * GPU debris (vanilla_window_vulkan_debris.c): cosmetic bodies, simulated and drawn on the GPU only.
+ * One invocation per debris slot: integrate (gravity, drag, spin), push out of the colliders (spheres, boxes,
+ * capsules given by the CPU each frame; their velocity carries the debris along), write the slot's transform
+ * (transformBase + slot) for the scene / shadow shaders. A dead slot writes a zero matrix once (draws nothing).
+ * The static world is a signed distance grid (binding 4, int16 pairs; baked on the CPU by setDebrisWorld): a
+ * debris closer than its radius is pushed out along the gradient. Every debris is a sphere of its kind's radius
+ * for collisions; debris do not collide with each other.
+ */
+
+layout(local_size_x = 64) in;
+
+struct Particle {
+    vec4 posLife;    /* xyz position, w seconds left (<= 0: dead) */
+    vec4 velKind;    /* xyz velocity, w kind (uint bits) */
+    vec4 rot;        /* quaternion xyzw */
+    vec4 spinFlags;  /* xyz angular velocity, w 1 = its zero matrix is written */
+};
+
+struct Kind {
+    vec4 scaleRadius;   /* xyz drawn scale, w collision radius */
+    vec4 material;      /* bounce, friction, drag (1/s), angular drag (1/s) */
+    vec4 cull;          /* x: radius of a drawn debris around its position (model sphere x scale) */
+};
+
+struct Collider {
+    vec4 posType;    /* xyz centre, w type: 1 sphere, 2 box, 3 capsule (local Y) */
+    vec4 rot;        /* quaternion xyzw */
+    vec4 size;       /* box: half extents; sphere: x radius; capsule: x radius, y half height (segment) */
+    vec4 vel;        /* xyz its velocity */
+};
+
+layout(set = 0, binding = 0, std430) writeonly buffer Transforms { mat4 transforms[]; };
+layout(set = 0, binding = 1, std430) buffer Particles { Particle particles[]; };
+layout(set = 0, binding = 2, std430) readonly buffer Kinds { Kind kinds[]; };
+layout(set = 0, binding = 3, std430) readonly buffer Colliders { Collider colliders[]; };
+layout(set = 0, binding = 4, std430) readonly buffer Sdf { uint sdfWords[]; };
+/* Per 256-slot chunk: the box of its live debris (ordered float bits; empty = min > max), for debriscull.comp. */
+layout(set = 0, binding = 5, std430) buffer ChunkBounds { uint chunkMin[]; };   /* chunk * 3 + axis; max at maxOffset */
+
+shared uint groupMin[3];
+shared uint groupMax[3];
+
+uint orderedBits(float f) {
+    const uint u = floatBitsToUint(f);
+    return (u & 0x80000000u) != 0u ? ~u : (u | 0x80000000u);
+}
+
+layout(push_constant, std430) uniform Push {
+    vec4 gravityDt;       /* xyz gravity, w substep dt */
+    uint count;           /* slots to update */
+    uint transformBase;   /* transform index of slot 0 */
+    uint colliderCount;
+    uint substeps;
+    vec4 sdfOrigin;       /* xyz origin, w voxel size */
+    uvec4 sdfDims;        /* xyz voxels, w 1 = a world is baked */
+    uint maxOffset;       /* chunk maxima start (uints) */
+} pc;
+
+const float SDF_BAND = 3.0;   /* voxels: vanilla_window_debris_sdf.h */
+
+float sdfValue(ivec3 i) {
+    const uint index = uint(i.x) + pc.sdfDims.x * (uint(i.y) + pc.sdfDims.y * uint(i.z));
+    const int word = int(sdfWords[index >> 1u]);
+    return float(bitfieldExtract(word, int((index & 1u) * 16u), 16)) * (1.0 / 32767.0);
+}
+
+/* Trilinear distance (m); +band outside the grid. */
+float sdfSample(vec3 p) {
+    const vec3 g = (p - pc.sdfOrigin.xyz) / pc.sdfOrigin.w - 0.5;
+    const ivec3 i0 = ivec3(floor(g));
+    if (any(lessThan(i0, ivec3(0))) || any(greaterThanEqual(i0 + 1, ivec3(pc.sdfDims.xyz)))) { return SDF_BAND * pc.sdfOrigin.w; }
+    const vec3 f = g - vec3(i0);
+    const float c00 = mix(sdfValue(i0),                 sdfValue(i0 + ivec3(1, 0, 0)), f.x);
+    const float c10 = mix(sdfValue(i0 + ivec3(0, 1, 0)), sdfValue(i0 + ivec3(1, 1, 0)), f.x);
+    const float c01 = mix(sdfValue(i0 + ivec3(0, 0, 1)), sdfValue(i0 + ivec3(1, 0, 1)), f.x);
+    const float c11 = mix(sdfValue(i0 + ivec3(0, 1, 1)), sdfValue(i0 + ivec3(1, 1, 1)), f.x);
+    return mix(mix(c00, c10, f.y), mix(c01, c11, f.y), f.z) * SDF_BAND * pc.sdfOrigin.w;
+}
+
+/* Outward direction: tetrahedral differences (4 samples). */
+vec3 sdfNormal(vec3 p) {
+    const float e = 0.5 * pc.sdfOrigin.w;
+    const vec2 k = vec2(1.0, -1.0);
+    const vec3 g = k.xyy * sdfSample(p + k.xyy * e) + k.yyx * sdfSample(p + k.yyx * e) +
+                   k.yxy * sdfSample(p + k.yxy * e) + k.xxx * sdfSample(p + k.xxx * e);
+    const float l = length(g);
+    return l > 1e-8 ? g / l : vec3(0.0);
+}
+
+vec3 rotate(vec4 q, vec3 v) {
+    vec3 t = 2.0 * cross(q.xyz, v);
+    return v + q.w * t + cross(q.xyz, t);
+}
+vec3 rotateInv(vec4 q, vec3 v) { return rotate(vec4(-q.xyz, q.w), v); }
+
+/* Deepest push-out of a sphere (c, r) from one collider: returns depth (> 0 = touching), normal out of it. */
+/* Pushes the sphere out (x moved, velocity rel to a body moving at cv reflected + friction + rolling). */
+void respond(inout vec3 x, inout vec3 v, inout vec3 w, vec3 n, float depth, vec3 cv, float r, float bounce, float friction) {
+    x += n * depth;
+    vec3 rel = v - cv;
+    const float vn = dot(rel, n);
+    if (vn < 0.0) {
+        rel -= (1.0 + bounce) * vn * n;
+        vec3 vt = rel - dot(rel, n) * n;   /* Coulomb friction on the sliding part */
+        const float vtLen = length(vt);
+        if (vtLen > 1e-6) {
+            const float drop = min(vtLen, friction * (1.0 + bounce) * -vn);
+            rel -= vt * (drop / vtLen);
+            vt *= (vtLen - drop) / vtLen;
+        }
+        w = mix(w, cross(n, vt) / max(r, 1e-3), 0.5);   /* rolls with what is left */
+    }
+    v = rel + cv;
+}
+
+float collide(Collider k, vec3 c, float r, out vec3 n) {
+    const uint type = uint(k.posType.w);
+    n = vec3(0.0, 1.0, 0.0);
+    if (type == 1u || type == 3u) {
+        vec3 p = k.posType.xyz;
+        if (type == 3u) {   /* nearest point of the capsule's segment */
+            const vec3 axis = rotate(k.rot, vec3(0.0, 1.0, 0.0));
+            p += axis * clamp(dot(c - p, axis), -k.size.y, k.size.y);
+        }
+        const vec3 d = c - p;
+        const float dist = length(d);
+        if (dist > 1e-6) { n = d / dist; }
+        return k.size.x + r - dist;
+    }
+    if (type == 2u) {
+        const vec3 h = k.size.xyz;
+        const vec3 local = rotateInv(k.rot, c - k.posType.xyz);
+        const vec3 q = clamp(local, -h, h);
+        const vec3 d = local - q;
+        const float dist = length(d);
+        if (dist > 1e-6) {   /* outside */
+            n = rotate(k.rot, d / dist);
+            return r - dist;
+        }
+        const vec3 face = h - abs(local);   /* inside: out through the nearest face */
+        vec3 nl;
+        float depth;
+        if (face.x <= face.y && face.x <= face.z)      { nl = vec3(sign(local.x), 0.0, 0.0); depth = face.x; }
+        else if (face.y <= face.z)                     { nl = vec3(0.0, sign(local.y), 0.0); depth = face.y; }
+        else                                           { nl = vec3(0.0, 0.0, sign(local.z)); depth = face.z; }
+        if (nl == vec3(0.0)) { nl = vec3(0.0, 1.0, 0.0); }
+        n = rotate(k.rot, nl);
+        return r + depth;
+    }
+    return -1.0;
+}
+
+/* Moves one live debris; returns its drawn bounding radius (its position in x). */
+float simulate(uint i, Particle p, out vec3 xOut) {
+    const Kind kind = kinds[floatBitsToUint(p.velKind.w)];
+    const float r = kind.scaleRadius.w;
+    const float bounce = kind.material.x, friction = kind.material.y;
+    const float h = pc.gravityDt.w;
+    vec3 x = p.posLife.xyz, v = p.velKind.xyz, w = p.spinFlags.xyz;
+    vec4 q = p.rot;
+
+    for (uint s = 0u; s < pc.substeps; s++) {
+        v += pc.gravityDt.xyz * h;
+        v *= 1.0 / (1.0 + kind.material.z * h);
+        w *= 1.0 / (1.0 + kind.material.w * h);
+        x += v * h;
+
+        for (uint k = 0u; k < pc.colliderCount; k++) {
+            vec3 n;
+            const float depth = collide(colliders[k], x, r, n);
+            if (depth > 0.0) { respond(x, v, w, n, depth, colliders[k].vel.xyz, r, bounce, friction); }
+        }
+
+        if (pc.sdfDims.w != 0u) {   /* the static world */
+            const float d = sdfSample(x);
+            if (d < r) {
+                const vec3 n = sdfNormal(x);
+                if (n != vec3(0.0)) { respond(x, v, w, n, r - d, vec3(0.0), r, bounce, friction); }
+            }
+        }
+
+        const float wl = length(w);
+        if (wl > 1e-6) {
+            const float angle = wl * h;
+            const vec4 dq = vec4(w / wl * sin(0.5 * angle), cos(0.5 * angle));
+            q = normalize(vec4(dq.w * q.xyz + q.w * dq.xyz + cross(dq.xyz, q.xyz), dq.w * q.w - dot(dq.xyz, q.xyz)));
+        }
+    }
+
+    p.posLife = vec4(x, p.posLife.w - h * float(pc.substeps));
+    p.velKind.xyz = v;
+    p.rot = q;
+    p.spinFlags = vec4(w, 0.0);
+    particles[i] = p;
+
+    /* model = T * R * S (column-major, as the CPU writes entity transforms) */
+    const vec3 sc = kind.scaleRadius.xyz;
+    const vec3 ax = rotate(q, vec3(1.0, 0.0, 0.0)) * sc.x;
+    const vec3 ay = rotate(q, vec3(0.0, 1.0, 0.0)) * sc.y;
+    const vec3 az = rotate(q, vec3(0.0, 0.0, 1.0)) * sc.z;
+    transforms[pc.transformBase + i] = mat4(vec4(ax, 0.0), vec4(ay, 0.0), vec4(az, 0.0), vec4(x, 1.0));
+    xOut = x;
+    return kind.cull.x;
+}
+
+void main() {
+    const uint i = gl_GlobalInvocationID.x;
+    if (gl_LocalInvocationIndex == 0u) {
+        groupMin[0] = groupMin[1] = groupMin[2] = 0xFFFFFFFFu;
+        groupMax[0] = groupMax[1] = groupMax[2] = 0u;
+    }
+    barrier();
+
+    if (i < pc.count) {
+        const Particle p = particles[i];
+        if (p.posLife.w > 0.0) {
+            vec3 x;
+            const float radius = simulate(i, p, x);
+            for (int a = 0; a < 3; a++) {
+                atomicMin(groupMin[a], orderedBits(x[a] - radius));
+                atomicMax(groupMax[a], orderedBits(x[a] + radius));
+            }
+        } else if (p.spinFlags.w == 0.0) {   /* just died (or never lived): hide it once */
+            transforms[pc.transformBase + i] = mat4(0.0);
+            particles[i].spinFlags.w = 1.0;
+        }
+    }
+    barrier();
+
+    /* One thread a group adds the group's box to its chunk's (64-slot groups never straddle 256-slot chunks). */
+    if (gl_LocalInvocationIndex == 0u && groupMin[0] <= groupMax[0]) {
+        const uint chunk = gl_WorkGroupID.x / 4u;
+        for (uint a = 0u; a < 3u; a++) {
+            atomicMin(chunkMin[chunk * 3u + a], groupMin[a]);
+            atomicMax(chunkMin[pc.maxOffset + chunk * 3u + a], groupMax[a]);
+        }
+    }
+}

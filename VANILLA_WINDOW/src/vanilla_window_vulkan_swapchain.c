@@ -18,6 +18,7 @@
 
 /* Set when acquire / present report OUT_OF_DATE or SUBOPTIMAL; loop() recreates before the next frame. */
 bool VANILLA_VK_swapchainOutOfDate = false;
+bool VANILLA_VK_recreateSurfaceNext = false;
 
 /*
  * Surface size: the surface's own extent when it reports one (X11, Windows), otherwise the framebuffer
@@ -317,8 +318,23 @@ int VANILLA_VK_recreateSwapchain(void) {
 
     vulkan.imageCount = 0;
 
-    VkSwapchainKHR oldSwapchain = vulkan.swapchain;
-    if (VANILLA_VK_createSwapchain(oldSwapchain)) { return 1; }
+    /* The old swapchain is destroyed FIRST and the new one made from scratch (no oldSwapchain): the device is idle
+     * (above). Handing the old one over kept every new swapchain OUT_OF_DATE after the window went fullscreen
+     * (compositor bypass on X11 / NVIDIA): nothing was ever presented. */
+    if (vulkan.swapchain != VK_NULL_HANDLE) {
+        vkDestroySwapchainKHR(vulkan.device, vulkan.swapchain, NULL);
+        vulkan.swapchain = VK_NULL_HANDLE;
+    }
+    if (VANILLA_VK_recreateSurfaceNext) {   /* the surface itself is stale: a new one from the same window */
+        VANILLA_VK_recreateSurfaceNext = false;
+        VANILLA_VK_destroySurface();
+        if (VANILLA_VK_createSurface()) { printf("[VANILLA WINDOW] the surface could not be made again\n"); return 1; }
+        VkBool32 present = VK_FALSE;
+        vkGetPhysicalDeviceSurfaceSupportKHR(vulkan.physicalDevice, vulkan.presentQueueFamily, vulkan.surface, &present);
+        if (!present) { printf("[VANILLA WINDOW] the new surface cannot be presented by the present queue\n"); }
+        printf("[VANILLA WINDOW] surface made again (the swapchain stayed out of date at its own size)\n");
+    }
+    if (VANILLA_VK_createSwapchain(VK_NULL_HANDLE)) { return 1; }
 
     if (VANILLA_VK_createImageViews()) {
         VANILLA_VK_destroyImageViews();

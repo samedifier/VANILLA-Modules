@@ -92,6 +92,8 @@ static VkDescriptorSet*      toneSets      = NULL;   /* per pipeline: reads hdrI
 static VkDescriptorSet*      fxaaSets      = NULL;   /* per pipeline: reads fxaaInputs[p] */
 static VkPipelineLayout      fullscreenLayout = VK_NULL_HANDLE;
 
+static uint32_t hdrGeneration = 0;   /* +1 on every successful initHdr: capture cameras rebuild their sets */
+
 static VkPipeline toneSingle = VK_NULL_HANDLE;
 static VkPipeline toneMulti  = VK_NULL_HANDLE;
 static VkPipeline toneDirect = VK_NULL_HANDLE;
@@ -423,6 +425,7 @@ int VANILLA_VK_initHdr(void) {
         goto fail;
     }
 
+    hdrGeneration++;
     return 0;
 
 fail:
@@ -505,7 +508,13 @@ void VANILLA_VK_hdrBarrier(VkCommandBuffer commandBuffer, uint16_t pipeline, boo
 }
 
 /* Starts a color-only, full-screen rendering into `view` (1 sample, contents discarded). */
+void VANILLA_VK_beginFullscreenExtent(VkCommandBuffer commandBuffer, VkImageView view, VkExtent2D extent);
+
 void VANILLA_VK_beginFullscreen(VkCommandBuffer commandBuffer, VkImageView view) {
+    VANILLA_VK_beginFullscreenExtent(commandBuffer, view, vulkan.swapchainExtent);
+}
+
+void VANILLA_VK_beginFullscreenExtent(VkCommandBuffer commandBuffer, VkImageView view, VkExtent2D extent) {
     VkRenderingAttachmentInfo target = {
         .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
         .imageView = view,
@@ -517,7 +526,7 @@ void VANILLA_VK_beginFullscreen(VkCommandBuffer commandBuffer, VkImageView view)
 
     VkRenderingInfo rendering = {
         .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
-        .renderArea = { .offset = { 0, 0 }, .extent = vulkan.swapchainExtent },
+        .renderArea = { .offset = { 0, 0 }, .extent = extent },
         .layerCount = 1,
         .colorAttachmentCount = 1,
         .pColorAttachments = &target
@@ -526,14 +535,15 @@ void VANILLA_VK_beginFullscreen(VkCommandBuffer commandBuffer, VkImageView view)
     vkCmdBeginRendering(commandBuffer, &rendering);
 }
 
-static void VANILLA_VK_drawFullscreen(VkCommandBuffer commandBuffer, VkPipeline pipeline, VkDescriptorSet set, const VANILLA_FullscreenPush* push) {
+static void VANILLA_VK_drawFullscreenExtent(VkCommandBuffer commandBuffer, VkPipeline pipeline, VkDescriptorSet set,
+                                            const VANILLA_FullscreenPush* push, VkExtent2D extent) {
     VkViewport viewport = {
         .x = 0.0f, .y = 0.0f,
-        .width = (float)vulkan.swapchainExtent.width,
-        .height = (float)vulkan.swapchainExtent.height,
+        .width = (float)extent.width,
+        .height = (float)extent.height,
         .minDepth = 0.0f, .maxDepth = 1.0f
     };
-    VkRect2D scissor = { .offset = { 0, 0 }, .extent = vulkan.swapchainExtent };
+    VkRect2D scissor = { .offset = { 0, 0 }, .extent = extent };
 
     vkCmdSetViewport(commandBuffer, 0, 1, &viewport);
     vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
@@ -543,6 +553,10 @@ static void VANILLA_VK_drawFullscreen(VkCommandBuffer commandBuffer, VkPipeline 
     vkCmdPushConstants(commandBuffer, fullscreenLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(*push), push);
 
     vkCmdDraw(commandBuffer, 3, 1, 0, 0);
+}
+
+static void VANILLA_VK_drawFullscreen(VkCommandBuffer commandBuffer, VkPipeline pipeline, VkDescriptorSet set, const VANILLA_FullscreenPush* push) {
+    VANILLA_VK_drawFullscreenExtent(commandBuffer, pipeline, set, push, vulkan.swapchainExtent);
 }
 
 /*
@@ -568,4 +582,29 @@ void VANILLA_VK_recordFxaa(VkCommandBuffer commandBuffer, uint16_t pipeline, boo
     push.b = 1.0f / (float)vulkan.swapchainExtent.height;
 
     VANILLA_VK_drawFullscreen(commandBuffer, direct ? fxaaDirect : fxaaSingle, fxaaSets[pipeline], &push);
+}
+
+/* --------------------------------------------------------- */
+/* Capture cameras (capture.c)                                */
+/* --------------------------------------------------------- */
+
+/* Changes whenever the HDR resources (layout, sampler, tone map pipelines) were rebuilt; 0 = never built. */
+uint32_t VANILLA_VK_hdrGeneration(void)             { return hdrGeneration; }
+VkDescriptorSetLayout VANILLA_VK_hdrSetLayout(void) { return setLayout; }
+
+/* Writes a tone map input set (combined image sampler, binding 0) for an HDR image. */
+void VANILLA_VK_writeToneSet(VkDescriptorSet set, VkImageView hdrView) {
+    VANILLA_VK_writeSet(set, hdrView);
+}
+
+/* Tone maps `set`'s HDR image (multisampled when MSAA is on, like every HDR target) into the current
+ * 1-sample, swapchain-format rendering of size `extent`. */
+void VANILLA_VK_recordToneMapSet(VkCommandBuffer commandBuffer, VkDescriptorSet set, VkExtent2D extent) {
+    VANILLA_FullscreenPush push = {0};
+    push.a = exposure;
+    uint32_t mode = (uint32_t)toneMapping;
+    memcpy(&push.b, &mode, sizeof(mode));
+
+    VkPipeline p = VANILLA_VK_msaaSamples() > VK_SAMPLE_COUNT_1_BIT ? toneMulti : toneSingle;
+    VANILLA_VK_drawFullscreenExtent(commandBuffer, p, set, &push, extent);
 }

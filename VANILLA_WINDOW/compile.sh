@@ -27,6 +27,7 @@ $CC -shared -fPIC \
     $CORE_SRC/vanilla_window_vulkan_postprocessing.c \
     $CORE_SRC/vanilla_window_vulkan_commandpool.c \
     $CORE_SRC/vanilla_window_vulkan_commandbuffer.c \
+    $CORE_SRC/vanilla_window_vulkan_capture.c \
     $CORE_SRC/vanilla_window_vulkan_sync.c \
     $CORE_SRC/vanilla_window_vulkan_draw.c \
     $CORE_SRC/vanilla_window_vulkan_buffers.c \
@@ -37,6 +38,8 @@ $CC -shared -fPIC \
     $CORE_SRC/vanilla_window_vulkan_texture.c \
     $CORE_SRC/vanilla_window_vulkan_sampler.c \
     $CORE_SRC/vanilla_window_vulkan_material.c \
+    $CORE_SRC/vanilla_window_vulkan_debris.c \
+    $CORE_SRC/vanilla_window_debris_sdf.c \
     $CORE_SRC/vanilla_window_vulkan_compute.c \
     $CORE_SRC/vanilla_window_vulkan_lightning.c \
     $CORE_SRC/vanilla_window_vulkan_shadow.c \

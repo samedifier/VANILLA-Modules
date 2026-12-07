@@ -1049,7 +1049,14 @@ fail:
     return 1;
 }
 
+static VkDescriptorPool cameraAerialPool = VK_NULL_HANDLE;   /* capture cameras' aerial compute sets */
+
 void VANILLA_VK_destroyEnvironment(void) {
+    if (cameraAerialPool != VK_NULL_HANDLE) {   /* capture.c destroyed its volumes before (shutdown order) */
+        vkDestroyDescriptorPool(vulkan.device, cameraAerialPool, NULL);
+        cameraAerialPool = VK_NULL_HANDLE;
+    }
+
     VANILLA_VK_destroySkyPipeline();
     if (skyPipelineLayout != VK_NULL_HANDLE) {
         vkDestroyPipelineLayout(vulkan.device, skyPipelineLayout, NULL);
@@ -1117,19 +1124,18 @@ static Vec3f VANILLA_VK_envNormalize(Vec3f v) {
 }
 
 /* Camera basis for per-pixel / per-cell view rays (same basis as VANILLA_MATH_lookAt + perspective). */
-static VANILLA_SkyPush VANILLA_VK_cameraRayPush(void) {
-    Vec3f f = VANILLA_VK_envNormalize((Vec3f){ camera.targetx, camera.targety, camera.targetz });
-    Vec3f s = { f.y * camera.upz - f.z * camera.upy,
-                f.z * camera.upx - f.x * camera.upz,
-                f.x * camera.upy - f.y * camera.upx };
+/* Ray basis of any camera (main or capture): forward, right * tan(fovX/2), up * tan(fovY/2). */
+static VANILLA_SkyPush VANILLA_VK_rayPushFor(Vec3f direction, Vec3f upHint, float fov, float aspect, bool perspective) {
+    Vec3f f = VANILLA_VK_envNormalize(direction);
+    Vec3f s = { f.y * upHint.z - f.z * upHint.y,
+                f.z * upHint.x - f.x * upHint.z,
+                f.x * upHint.y - f.y * upHint.x };
     s = VANILLA_VK_envNormalize(s);
     const Vec3f u = { s.y * f.z - s.z * f.y,
                       s.z * f.x - s.x * f.z,
                       s.x * f.y - s.y * f.x };
 
-    const float aspect = (float)vulkan.swapchainExtent.width / (float)vulkan.swapchainExtent.height;
-    const bool  perspective = projectionType != VANILLA_PROJECTION_ORTHOGRAPHIC;
-    const float tanY = tanf(camera.fov * 0.5f);
+    const float tanY = tanf(fov * 0.5f);
     const float tanX = tanY * aspect;
 
     return (VANILLA_SkyPush){
@@ -1137,6 +1143,15 @@ static VANILLA_SkyPush VANILLA_VK_cameraRayPush(void) {
         .right   = { s.x * tanX, s.y * tanX, s.z * tanX, 0.0f },
         .up      = { u.x * tanY, u.y * tanY, u.z * tanY, 0.0f }
     };
+}
+
+static VANILLA_SkyPush VANILLA_VK_cameraRayPush(void) {
+    return VANILLA_VK_rayPushFor(
+        (Vec3f){ camera.targetx, camera.targety, camera.targetz },
+        (Vec3f){ camera.upx, camera.upy, camera.upz },
+        camera.fov,
+        (float)vulkan.swapchainExtent.width / (float)vulkan.swapchainExtent.height,
+        projectionType != VANILLA_PROJECTION_ORTHOGRAPHIC);
 }
 
 static void VANILLA_VK_buildGpuAtmosphere(VANILLA_GPUAtmosphere* out) {
@@ -1415,6 +1430,21 @@ void VANILLA_VK_recordSky(VkCommandBuffer commandBuffer, uint16_t pipelineIndex)
     vkCmdDraw(commandBuffer, 3, 1, 0, 0);
 }
 
+/* Sky behind a capture camera's solids (its HDR target is bound, same format / sample count as the scene).
+ * Ignores setSkyVisible (that is the main camera's). False when there is no environment: caller keeps its clear. */
+bool VANILLA_VK_recordSkyFor(VkCommandBuffer commandBuffer, Vec3f direction, Vec3f up, float fov, float aspect, bool perspective) {
+    if (!environmentActive || skyPipeline == VK_NULL_HANDLE) { return false; }
+
+    const VANILLA_SkyPush push = VANILLA_VK_rayPushFor(direction, up, fov, aspect, perspective);
+
+    vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, skyPipeline);
+    vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+        skyPipelineLayout, 0, 1, &skyDescriptorSet, 0, NULL);
+    vkCmdPushConstants(commandBuffer, skyPipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), &push);
+    vkCmdDraw(commandBuffer, 3, 1, 0, 0);
+    return true;
+}
+
 /* --------------------------------------------------------- */
 /* API                                                        */
 /* --------------------------------------------------------- */
@@ -1472,4 +1502,116 @@ VANILLA_EXPORT void VANILLA_setAtmosphere(const VANILLA_Atmosphere* a) {
 
 VANILLA_EXPORT VANILLA_Atmosphere VANILLA_getAtmosphere(void) {
     return atmosphereSet ? atmosphere : VANILLA_VK_defaultAtmosphere();
+}
+
+/* --------------------------------------------------------- */
+/* Capture cameras: own aerial perspective volume (v1.2.0)    */
+/* --------------------------------------------------------- */
+
+/* 32^3 volume in GENERAL layout + a compute set (atmosphere, LUTs, this volume as storage). */
+int VANILLA_VK_createCameraAerial(VANILLA_CameraAerial* out) {
+    *out = (VANILLA_CameraAerial){0};
+    if (!environmentActive || atmoSetLayout == VK_NULL_HANDLE) { return 1; }
+
+    if (cameraAerialPool == VK_NULL_HANDLE) {
+        VkDescriptorPoolSize sizes[3] = {
+            { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         captureCameraLimit },
+            { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,          captureCameraLimit },
+            { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2u * captureCameraLimit }
+        };
+        VkDescriptorPoolCreateInfo poolInfo = {
+            .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+            .flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
+            .maxSets = captureCameraLimit,
+            .poolSizeCount = 3,
+            .pPoolSizes = sizes
+        };
+        if (vkCreateDescriptorPool(vulkan.device, &poolInfo, NULL, &cameraAerialPool) != VK_SUCCESS) {
+            cameraAerialPool = VK_NULL_HANDLE;
+            return 1;
+        }
+    }
+
+    VANILLA_EnvImage volume = {0};
+    if (VANILLA_VK_createVolumeImage(VANILLA_AERIAL_SIZE, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, &volume) ||
+        VANILLA_VK_transitionToGeneral(&volume.image, 1)) {
+        VANILLA_VK_destroyIblImage(&volume);
+        return 1;
+    }
+
+    out->image  = volume.image;
+    out->memory = volume.memory;
+    out->view   = volume.sampledView;
+
+    VkDescriptorSetAllocateInfo allocInfo = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+        .descriptorPool = cameraAerialPool,
+        .descriptorSetCount = 1,
+        .pSetLayouts = &atmoSetLayout
+    };
+    if (vkAllocateDescriptorSets(vulkan.device, &allocInfo, &out->computeSet) != VK_SUCCESS) {
+        out->computeSet = VK_NULL_HANDLE;
+        VANILLA_VK_destroyCameraAerial(out);
+        return 1;
+    }
+
+    /* Only what atmo_aerial.comp reads: 0 atmosphere, 4 transmittance, 5 multi-scatter, 11 the volume. */
+    VkDescriptorBufferInfo bufferInfo = { .buffer = atmosphereBuffer, .offset = 0, .range = VK_WHOLE_SIZE };
+    VkDescriptorImageInfo transmittance = { lutSampler, lutViews[VANILLA_ENV_LUT_TRANSMITTANCE], VK_IMAGE_LAYOUT_GENERAL };
+    VkDescriptorImageInfo multiScatter  = { lutSampler, lutViews[VANILLA_ENV_LUT_MULTISCATTER],  VK_IMAGE_LAYOUT_GENERAL };
+    VkDescriptorImageInfo storage       = { VK_NULL_HANDLE, out->view, VK_IMAGE_LAYOUT_GENERAL };
+
+    VkWriteDescriptorSet writes[4] = {
+        { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = out->computeSet, .dstBinding = 0,  .descriptorCount = 1,
+          .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &bufferInfo },
+        { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = out->computeSet, .dstBinding = 4,  .descriptorCount = 1,
+          .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &transmittance },
+        { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = out->computeSet, .dstBinding = 5,  .descriptorCount = 1,
+          .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &multiScatter },
+        { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = out->computeSet, .dstBinding = 11, .descriptorCount = 1,
+          .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &storage }
+    };
+    vkUpdateDescriptorSets(vulkan.device, 4, writes, 0, NULL);
+    return 0;
+}
+
+void VANILLA_VK_destroyCameraAerial(VANILLA_CameraAerial* aerial) {
+    if (aerial->computeSet != VK_NULL_HANDLE && cameraAerialPool != VK_NULL_HANDLE) {
+        vkFreeDescriptorSets(vulkan.device, cameraAerialPool, 1, &aerial->computeSet);
+    }
+    VANILLA_EnvImage volume = { .image = aerial->image, .memory = aerial->memory, .sampledView = aerial->view };
+    VANILLA_VK_destroyIblImage(&volume);
+    *aerial = (VANILLA_CameraAerial){0};
+}
+
+/*
+ * Fills a capture camera's volume for its view (32 x 32 threads). Uses the main camera's height in the
+ * atmosphere (cameraHeight in the atmosphere buffer). False when the main aerial perspective is off
+ * (no environment, scale 0, LUTs not built) or the capture camera is orthographic.
+ */
+bool VANILLA_VK_recordCameraAerial(VkCommandBuffer commandBuffer, VANILLA_CameraAerial* aerial, const VANILLA_CameraView* view) {
+    if (aerial == NULL || aerial->computeSet == VK_NULL_HANDLE) { return false; }
+    if (!environmentActive || !aerialActive || !aerialBuilt || view->orthographic) { return false; }
+
+    const VANILLA_SkyPush push = VANILLA_VK_rayPushFor(view->direction, view->up, view->fov, view->aspect, true);
+    const VkPipelineStageFlags2 cs = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+
+    /* Earlier readers of this volume (last render of this camera) before the new writes. */
+    VANILLA_VK_envBarrier(commandBuffer,
+        cs | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_NONE,
+        cs, VK_ACCESS_2_NONE);
+
+    vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, envPipelineLayout, 0, 1, &aerial->computeSet, 0, NULL);
+    vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, envPipelines[VANILLA_ENV_PIPE_AERIAL]);
+    vkCmdPushConstants(commandBuffer, envPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
+    vkCmdDispatch(commandBuffer, VANILLA_VK_envGroups(VANILLA_AERIAL_SIZE, 8), VANILLA_VK_envGroups(VANILLA_AERIAL_SIZE, 8), 1);
+
+    VANILLA_VK_envBarrier(commandBuffer,
+        cs, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    return true;
+}
+
+void VANILLA_VK_getCameraAerialInfo(const VANILLA_CameraAerial* aerial, VkDescriptorImageInfo* outInfo) {
+    *outInfo = (VkDescriptorImageInfo){ envSampler, aerial->view, VK_IMAGE_LAYOUT_GENERAL };
 }

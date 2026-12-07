@@ -19,6 +19,12 @@
 int VANILLA_VK_drawFrame(void) {
     VkResult result;
 
+    /* A failed swapchain rebuild leaves none: nothing to draw into, loop() tries again next frame. */
+    if (vulkan.swapchain == VK_NULL_HANDLE || vulkan.imageCount == 0) {
+        VANILLA_VK_swapchainOutOfDate = true;
+        return 0;
+    }
+
     result = vkWaitForFences(
         vulkan.device,
         1,
