@@ -6,6 +6,8 @@
   * it under the terms of the GNU General Public License as published by
   * the Free Software Foundation, version 2 only,
   * as published by the Free Software Foundation.
+ * With the VANILLA linking exception: programs that link or load this module may keep
+ * their own license (see the LICENSE file).
   *
   * This program is distributed in the hope that it will be useful,
   * but WITHOUT ANY WARRANTY; without even the implied warranty of
