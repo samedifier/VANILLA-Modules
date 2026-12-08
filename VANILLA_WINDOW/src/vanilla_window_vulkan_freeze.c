@@ -137,7 +137,14 @@ void VANILLA_VK_recordFreeze(VkCommandBuffer cmd, uint32_t imageIndex) {
 
     if (!frozen) {   /* take this frame */
         if (snapshot != VK_NULL_HANDLE) { destroySnapshot(); }
-        if (!createSnapshot()) { printf("[VANILLA] frozen window content: snapshot image failed\n"); freezeRequested = false; return; }
+        if (!createSnapshot()) {
+            /* No GPU memory for the snapshot: frozen without one (frames stay normal), so the app waiting on
+               isWindowContentFrozen (snap preview) goes on instead of waiting forever. */
+            printf("[VANILLA] frozen window content: snapshot image failed, showing live frames\n");
+            glfwGetWindowPos(g_glfw.window, &snapshotScreenX, &snapshotScreenY);
+            frozen = true;
+            return;
+        }
 
         barrier(cmd, target, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                 ATTACHMENT_STAGE, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, COPY_STAGE, VK_ACCESS_2_TRANSFER_READ_BIT);
@@ -160,6 +167,8 @@ void VANILLA_VK_recordFreeze(VkCommandBuffer cmd, uint32_t imageIndex) {
         frozen = true;
         return;
     }
+
+    if (snapshot == VK_NULL_HANDLE) { return; }   /* frozen without a snapshot (out of memory): live frames */
 
     /* Frozen: one colour + the snapshot where it was on the screen. */
     barrier(cmd, target, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,

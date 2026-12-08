@@ -304,7 +304,26 @@ static int VANILLA_VK_recreateSizeDependentResources(void) {
     return 0;
 }
 
+/* A rebuild that failed half way (out of GPU memory: another program holding VRAM) leaves this true: drawFrame skips
+   frames and every later loop() tries the whole rebuild again, even when the size did not change any more. */
+bool VANILLA_VK_renderTargetsBroken = false;
+
+static int VANILLA_VK_recreateSwapchainOnce(void);
+
 int VANILLA_VK_recreateSwapchain(void) {
+    const int result = VANILLA_VK_recreateSwapchainOnce();
+    if (result != 0) {
+        if (!VANILLA_VK_renderTargetsBroken) { printf("[VANILLA WINDOW] swapchain rebuild failed: drawing paused, trying again every frame\n"); }
+        VANILLA_VK_renderTargetsBroken = true;
+        VANILLA_VK_swapchainOutOfDate = true;
+    } else if (VANILLA_VK_renderTargetsBroken) {
+        printf("[VANILLA WINDOW] swapchain rebuilt again: drawing resumes\n");
+        VANILLA_VK_renderTargetsBroken = false;
+    }
+    return result;
+}
+
+static int VANILLA_VK_recreateSwapchainOnce(void) {
     VANILLA_profileSwapchainRebuilt();
     VkResult result = vkDeviceWaitIdle(vulkan.device);
 
@@ -348,7 +367,7 @@ int VANILLA_VK_recreateSwapchain(void) {
         vkGetPhysicalDeviceSurfaceSupportKHR(vulkan.physicalDevice, vulkan.presentQueueFamily, vulkan.surface, &present);
         if (!present) { printf("[VANILLA WINDOW] the new surface cannot be presented by the present queue\n"); }
     }
-    if (VANILLA_VK_createSwapchain(VK_NULL_HANDLE)) { return 1; }
+    if (VANILLA_VK_createSwapchain(VK_NULL_HANDLE)) { printf("[VANILLA WINDOW] resize: swapchain could not be made\n"); return 1; }
 
     if (VANILLA_VK_createImageViews()) {
         VANILLA_VK_destroyImageViews();
@@ -358,6 +377,7 @@ int VANILLA_VK_recreateSwapchain(void) {
     }
 
     if (VANILLA_VK_createDepthResources()) {
+        printf("[VANILLA WINDOW] resize: depth image could not be made (GPU memory?)\n");
         VANILLA_VK_destroyDepthResources();
         VANILLA_VK_destroyImageViews();
         VANILLA_VK_destroySwapchain();
@@ -365,11 +385,13 @@ int VANILLA_VK_recreateSwapchain(void) {
         return 1;
     }
 
-    if (VANILLA_VK_createCommandBuffers()) { return 1; }
+    if (VANILLA_VK_createCommandBuffers()) { printf("[VANILLA WINDOW] resize: command buffers could not be made\n"); return 1; }
 
-    if (vulkan.swapchainExtent.width != oldExtent.width || vulkan.swapchainExtent.height != oldExtent.height) {
+    /* After a failed rebuild the size may already match: the targets are rebuilt anyway. */
+    if (VANILLA_VK_renderTargetsBroken ||
+        vulkan.swapchainExtent.width != oldExtent.width || vulkan.swapchainExtent.height != oldExtent.height) {
         if (VANILLA_VK_recreateSizeDependentResources()) {
-            printf("[VANILLA WINDOW] resize: rebuilding render targets failed\n");
+            printf("[VANILLA WINDOW] resize: rebuilding render targets failed (GPU memory?)\n");
             return 1;
         }
     }

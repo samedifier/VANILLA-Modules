@@ -534,4 +534,6 @@ void     VANILLA_VK_cullProfileRecord(VkCommandBuffer commandBuffer);  /* after 
 uint32_t VANILLA_VK_cullProfileCollect(void);                         /* after the fence */
 uint32_t VANILLA_VK_lightCount(void);
 
+extern bool VANILLA_VK_renderTargetsBroken;   /* swapchain.c: last rebuild failed, frames are skipped */
+
 #endif // VANILLA_WINDOW_VULKAN_UTILS_H
