@@ -36,6 +36,10 @@ int VANILLA_VK_drawFrame(void) {
     );
     if (result != VK_SUCCESS) { return 1; }
 
+    const bool profileTurn = VANILLA_profileActive();
+    double profileTime = profileTurn ? VANILLA_profileNow() : 0.0;
+#define VANILLA_PROFILE_STEP(value) do { if (profileTurn) { const double now = VANILLA_profileNow(); VANILLA_profileAdd((value), now - profileTime); profileTime = now; } } while (0)
+
     uint32_t imageIndex;
     result = vkAcquireNextImageKHR(
         vulkan.device,
@@ -56,7 +60,9 @@ int VANILLA_VK_drawFrame(void) {
     result = vkResetFences(vulkan.device, 1, &vulkan.inFlightFence);
     if (result != VK_SUCCESS) { return 1; }
 
+    VANILLA_PROFILE_STEP(VANILLA_PROFILE_CPU_ACQUIRE_MS);
     if(VANILLA_VK_recordCommandBuffer(imageIndex, vulkan.vramActiveCount)) { return 1; }
+    VANILLA_PROFILE_STEP(VANILLA_PROFILE_CPU_RECORD_MS);
 
     VkPipelineStageFlags waitStages[] = {
         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
@@ -80,6 +86,8 @@ int VANILLA_VK_drawFrame(void) {
         vulkan.inFlightFence
     );
     if (result != VK_SUCCESS) { return 1; }
+    VANILLA_PROFILE_STEP(VANILLA_PROFILE_CPU_SUBMIT_MS);
+    VANILLA_profileFrameDrawn();
 
     VkPresentInfoKHR presentInfo = {
         .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
@@ -91,6 +99,8 @@ int VANILLA_VK_drawFrame(void) {
     };
 
     result = vkQueuePresentKHR(vulkan.presentQueue, &presentInfo);
+    VANILLA_PROFILE_STEP(VANILLA_PROFILE_CPU_PRESENT_MS);
+#undef VANILLA_PROFILE_STEP
     if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR) {
         VANILLA_VK_swapchainOutOfDate = true;
         return 0;

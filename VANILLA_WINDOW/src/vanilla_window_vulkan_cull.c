@@ -39,6 +39,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <math.h>
+#include <stdlib.h>
 
 #define VANILLA_CULL_NEVER     0x80000000u   /* slot model bit: never cull (skinned) */
 #define VANILLA_CULL_MODES     3              /* lists per pipeline (opaque, mask, blend) */
@@ -72,6 +73,13 @@ static VkBuffer       countBuffer    = VK_NULL_HANDLE;  static VkDeviceMemory co
 static uint32_t       listCountTotal = 0;
 
 static bool*          listCulled     = NULL;   /* per list, this pass */
+
+/* Profiling: the main camera's counts copied after the frame, read after its fence. */
+static VkBuffer       profileReadback       = VK_NULL_HANDLE;  static VkDeviceMemory profileReadbackMemory = VK_NULL_HANDLE;
+static uint32_t*      profileReadbackMapped = NULL;
+static uint32_t       profileReadbackLists  = 0;
+static bool*          profileListCulled     = NULL;   /* listCulled of the recorded main pass */
+static bool           profileReadbackPending = false;
 
 /* Hi-Z (occlusion) */
 #define VANILLA_HIZ_MAX_MIPS 16
@@ -565,6 +573,12 @@ void VANILLA_VK_destroyCulling(void) {
     VANILLA_VK_cullDestroyBuffer(&slotBuffer,    &slotMemory);
     VANILLA_VK_cullDestroyBuffer(&outputBuffer,  &outputMemory);
     VANILLA_VK_cullDestroyBuffer(&countBuffer,   &countMemory);
+    if (profileReadbackMapped != NULL) { vkUnmapMemory(vulkan.device, profileReadbackMemory); profileReadbackMapped = NULL; }
+    VANILLA_VK_cullDestroyBuffer(&profileReadback, &profileReadbackMemory);
+    free(profileListCulled);
+    profileListCulled = NULL;
+    profileReadbackLists = 0;
+    profileReadbackPending = false;
 
     if (listCulled != NULL) { VANILLA_munmap(listCulled, sizeof(bool) * listCountTotal); listCulled = NULL; }
 
@@ -771,6 +785,8 @@ void VANILLA_VK_cullPassEx(VkCommandBuffer commandBuffer, const mat4* viewProj, 
 void VANILLA_VK_drawList(VkCommandBuffer commandBuffer, uint16_t pipeline, uint32_t mode) {
     const uint32_t count = VANILLA_VK_indirectCount(pipeline, mode);
     if (count > 0) {
+        VANILLA_profileAdd(VANILLA_PROFILE_DRAW_CALLS, 1.0);
+        VANILLA_profileAdd(VANILLA_PROFILE_DRAW_COMMANDS, (double)count);
         const VkDeviceSize offset = VANILLA_VK_indirectOffset(pipeline, mode);
         const uint32_t list = pipeline * VANILLA_CULL_MODES + mode;
 
@@ -894,4 +910,65 @@ VANILLA_EXPORT void VANILLA_setCulling(VANILLA_Culling mode) {
 
 VANILLA_EXPORT VANILLA_Culling VANILLA_getCulling(void) {
     return cullingAvailable ? cullingMode : VANILLA_CULLING_NONE;
+}
+
+/* --------------------------------------------------------- */
+/* Profiling                                                  */
+/* --------------------------------------------------------- */
+
+/* End of the frame (the main camera culled last): its per-list counts -> host buffer. Only while profiling. */
+void VANILLA_VK_cullProfileRecord(VkCommandBuffer commandBuffer) {
+    profileReadbackPending = false;
+    if (!VANILLA_profileActive() || listCulled == NULL || listCountTotal == 0 || countBuffer == VK_NULL_HANDLE) { return; }
+
+    if (profileReadbackLists != listCountTotal) {
+        if (profileReadbackMapped != NULL) { vkUnmapMemory(vulkan.device, profileReadbackMemory); profileReadbackMapped = NULL; }
+        VANILLA_VK_cullDestroyBuffer(&profileReadback, &profileReadbackMemory);
+        free(profileListCulled);
+        profileListCulled = NULL;
+        profileReadbackLists = 0;
+
+        if (VANILLA_VK_cullBuffer(sizeof(uint32_t) * listCountTotal, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                  VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                                  &profileReadback, &profileReadbackMemory)) {
+            VANILLA_VK_cullDestroyBuffer(&profileReadback, &profileReadbackMemory);
+            return;
+        }
+        if (vkMapMemory(vulkan.device, profileReadbackMemory, 0, VK_WHOLE_SIZE, 0, (void**)&profileReadbackMapped) != VK_SUCCESS) {
+            profileReadbackMapped = NULL;
+            VANILLA_VK_cullDestroyBuffer(&profileReadback, &profileReadbackMemory);
+            return;
+        }
+        profileListCulled = calloc(listCountTotal, sizeof(bool));
+        if (profileListCulled == NULL) { return; }
+        profileReadbackLists = listCountTotal;
+    }
+
+    VANILLA_VK_cullBarrier(commandBuffer,
+        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+    VkBufferCopy copy = { 0, 0, sizeof(uint32_t) * listCountTotal };
+    vkCmdCopyBuffer(commandBuffer, countBuffer, profileReadback, 1, &copy);
+    VANILLA_VK_cullBarrier(commandBuffer,
+        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+        VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
+
+    memcpy(profileListCulled, listCulled, sizeof(bool) * listCountTotal);
+    profileReadbackPending = true;
+}
+
+/* After the frame fence: entity draws the main camera kept (culled lists: GPU counts, others: everything). */
+uint32_t VANILLA_VK_cullProfileCollect(void) {
+    if (!profileReadbackPending || profileReadbackMapped == NULL) { return 0; }
+    profileReadbackPending = false;
+
+    uint64_t visible = 0;
+    for (uint16_t p = 0; p < vulkan.pipelineCount; p++) {
+        for (uint32_t mode = 0; mode < VANILLA_CULL_MODES; mode++) {
+            const uint32_t list = p * VANILLA_CULL_MODES + mode;
+            if (list >= profileReadbackLists) { break; }
+            visible += profileListCulled[list] ? profileReadbackMapped[list] : VANILLA_VK_indirectCount(p, mode);
+        }
+    }
+    return visible > UINT32_MAX ? UINT32_MAX : (uint32_t)visible;
 }

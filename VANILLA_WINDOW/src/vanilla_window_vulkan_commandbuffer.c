@@ -416,6 +416,16 @@ int VANILLA_VK_recordCommandBuffer(uint32_t imageIndex, uint32_t activeEntityCou
 
     VkCommandBufferBeginInfo beginInfo = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
     if (vkBeginCommandBuffer(commandBuffer, &beginInfo) != VK_SUCCESS) { return 1; }
+    VANILLA_VK_profileBeginCommands(commandBuffer);
+
+    /* Profiling: bytes of this frame's buffer copies. */
+    VANILLA_profileAdd(VANILLA_PROFILE_UPLOAD_BYTES, (double)(
+        (vulkan.mappedUploadTransformBufferPtr != NULL ? vulkan.transformBufferCopy.size : 0) +
+        (vulkan.mappedUploadModelLookupPtr     != NULL ? vulkan.modelLookupBufferCopy.size : 0) +
+        (vulkan.mappedUploadVertexBufferPtr    != NULL ? vulkan.vertexBufferCopy.size : 0) +
+        (vulkan.mappedUploadIndexBufferPtr     != NULL ? vulkan.indexBufferCopy.size : 0) +
+        (memoryMode != VANILLA_MEMORY_HOST_VISIBLE     ? vulkan.materialCopy.size : 0) +
+        (vulkan.mappedUploadAliveFlagsPtr      != NULL ? vulkan.aliveFlagsCopy.size : 0)));
 
     if (vulkan.mappedUploadTransformBufferPtr != NULL) {
         if (vulkan.transformBufferCopy.size > 0) {
@@ -492,8 +502,11 @@ int VANILLA_VK_recordCommandBuffer(uint32_t imageIndex, uint32_t activeEntityCou
     VANILLA_VK_recordIndirectUpload(commandBuffer);
     VANILLA_VK_recordCullUploads(commandBuffer);
     VANILLA_VK_recordUserBufferWrites(commandBuffer);
+    VANILLA_VK_profileMark(commandBuffer, VANILLA_PROFILE_GPU_UPLOAD_MS);
     VANILLA_VK_recordLighting(commandBuffer);
+    VANILLA_VK_profileMark(commandBuffer, VANILLA_PROFILE_GPU_LIGHTING_MS);
     VANILLA_VK_recordEnvironment(commandBuffer);
+    VANILLA_VK_profileMark(commandBuffer, VANILLA_PROFILE_GPU_ENVIRONMENT_MS);
 
     VkBufferMemoryBarrier2 barriers[] = {
         {
@@ -600,10 +613,15 @@ int VANILLA_VK_recordCommandBuffer(uint32_t imageIndex, uint32_t activeEntityCou
         &dependencyInfo
     );
 
+    VANILLA_VK_profileMark(commandBuffer, VANILLA_PROFILE_GPU_UPLOAD_MS);       /* the upload barrier */
     VANILLA_VK_recordSkinning(commandBuffer);   /* deformed meshes before anyone reads vertices */
+    VANILLA_VK_profileMark(commandBuffer, VANILLA_PROFILE_GPU_DEFORM_MS);
     VANILLA_VK_recordDebris(commandBuffer);     /* debris transforms before the shadow / main passes */
+    VANILLA_VK_profileMark(commandBuffer, VANILLA_PROFILE_GPU_DEBRIS_MS);
     VANILLA_VK_recordComputeDispatches(commandBuffer);
+    VANILLA_VK_profileMark(commandBuffer, VANILLA_PROFILE_GPU_USER_COMPUTE_MS);
     VANILLA_VK_recordShadowPass(commandBuffer);
+    VANILLA_VK_profileMark(commandBuffer, VANILLA_PROFILE_GPU_SHADOWS_MS);
 
     vulkan.vertexBufferCopy.size = 0;
     vulkan.indexBufferCopy.size = 0;
@@ -708,9 +726,11 @@ int VANILLA_VK_recordCommandBuffer(uint32_t imageIndex, uint32_t activeEntityCou
     /* Capture cameras first: anything the main camera draws this frame (UI showing a capture) samples their
        finished images. Each culls its own lists; the main camera culls again below. */
     VANILLA_VK_recordCaptures(commandBuffer);
+    VANILLA_VK_profileMark(commandBuffer, VANILLA_PROFILE_GPU_CAPTURES_MS);
 
     /* GPU frustum culling for the main camera (the shadow passes culled their own lists already). */
     VANILLA_VK_cullPass(commandBuffer, &campush.viewProjection, false);
+    VANILLA_VK_profileMark(commandBuffer, VANILLA_PROFILE_GPU_CULLING_MS);
 
     /* Swapchain image: (acquired, contents discarded) -> color attachment. */
     VANILLA_VK_swapchainBarrier(commandBuffer, vulkan.images[imageIndex], true);
@@ -849,6 +869,7 @@ int VANILLA_VK_recordCommandBuffer(uint32_t imageIndex, uint32_t activeEntityCou
         VANILLA_VK_drawPipelinesBlend(commandBuffer, false);
 
         vkCmdEndRendering(commandBuffer);
+        VANILLA_VK_profileMark(commandBuffer, VANILLA_PROFILE_GPU_PIPELINES_MS);
     }
     else {
         const VkClearColorValue sceneClear = {
@@ -886,6 +907,7 @@ int VANILLA_VK_recordCommandBuffer(uint32_t imageIndex, uint32_t activeEntityCou
             );
         }
 
+        VANILLA_VK_profileMark(commandBuffer, VANILLA_PROFILE_GPU_PIPELINES_MS);
         if (vulkan.postProcessingCount > 0 && vulkan.postProcessingPipelines != NULL) {
             for (uint16_t passIndex = 0; passIndex < vulkan.postProcessingCount; passIndex++) {
                 const int isFirstPass = (passIndex == 0);
@@ -1045,9 +1067,13 @@ int VANILLA_VK_recordCommandBuffer(uint32_t imageIndex, uint32_t activeEntityCou
         }
     }
 
+    VANILLA_VK_profileMark(commandBuffer, VANILLA_PROFILE_GPU_POST_PROCESSING_MS);   /* nothing without post-processing */
+
     /* Frozen window content (snapshot + one colour around it), then rounded corners + alpha 1 inside. */
     VANILLA_VK_recordFreeze(commandBuffer, imageIndex);
     VANILLA_VK_recordCorners(commandBuffer, vulkan.imageViews[imageIndex]);
+    VANILLA_VK_profileMark(commandBuffer, VANILLA_PROFILE_GPU_WINDOW_MS);
+    VANILLA_VK_cullProfileRecord(commandBuffer);
 
     /* CPU copies of materials / entity material slots -> mapped GPU memory. Host writes before vkQueueSubmit are
        visible to the whole submission, and the previous frame's fence was waited: the GPU reads nothing old here. */

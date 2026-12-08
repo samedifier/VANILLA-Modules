@@ -38,6 +38,7 @@ $CC -shared -fPIC \
     $CORE_SRC/vanilla_window_vulkan_commandpool.c \
     $CORE_SRC/vanilla_window_vulkan_commandbuffer.c \
     $CORE_SRC/vanilla_window_vulkan_capture.c \
+    $CORE_SRC/vanilla_window_profile.c \
     $CORE_SRC/vanilla_window_vulkan_corners.c \
     $CORE_SRC/vanilla_window_vulkan_freeze.c \
     $CORE_SRC/vanilla_window_vulkan_sync.c \

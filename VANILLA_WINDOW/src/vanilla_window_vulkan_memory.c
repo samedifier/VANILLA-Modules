@@ -44,11 +44,12 @@ VkDeviceMemory VANILLA_gmmap(const VkMemoryRequirements* requirements, VkMemoryP
     VkDeviceMemory memory = VK_NULL_HANDLE;
     if (vkAllocateMemory(vulkan.device, &allocateInfo, NULL, &memory) != VK_SUCCESS) { return VK_NULL_HANDLE; }
 
+    VANILLA_profileTrackAllocation(memory, requirements->size, properties);
     return memory;
 }
 
 void VANILLA_gmunmap(VkDeviceMemory memory) {
-    if (memory != VK_NULL_HANDLE) { vkFreeMemory( vulkan.device, memory, NULL); }
+    if (memory != VK_NULL_HANDLE) { VANILLA_profileForgetAllocation(memory); vkFreeMemory( vulkan.device, memory, NULL); }
 }
 
 VANILLA_EXPORT VANILLA_WINDOW_RESULT VANILLA_setMemoryMode(VANILLA_MemoryMode _memoryMode) {

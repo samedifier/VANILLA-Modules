@@ -183,8 +183,17 @@ void VANILLA_analyzeStream(void) {
         return;
     }
 
+    VANILLA_profileAdd(VANILLA_PROFILE_ENTITIES, (double)stream->activeEntityCount);
     if (stream->chunkModelDirtyCount == 0 && stream->chunkDirtyCount == 0) {
         return;
+    }
+
+    /* Profiling: what changed this frame (cheap: one addition per dirty chunk). */
+    for (uint32_t i = 0; i < stream->chunkDirtyCount; i++) {
+        VANILLA_profileAdd(VANILLA_PROFILE_CHANGED_ENTITIES, (double)stream->dirtyChunks[stream->chunkDirtyList[i]].dirtyCount);
+    }
+    for (uint32_t i = 0; i < stream->chunkModelDirtyCount; i++) {
+        VANILLA_profileAdd(VANILLA_PROFILE_CHANGED_MODELS, (double)stream->modelDirtyChunks[stream->chunkModelDirtyList[i]].modelDirtyCount);
     }
 
     uint32_t maxModelIndex = 0;

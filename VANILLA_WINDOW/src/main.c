@@ -217,11 +217,17 @@ VANILLA_EXPORT void loop() {
        model lookups and vertices straight into memory that frame's commands read (one frame in flight). Without
        this wait, entities rebuilt in one frame (VAML texts on resize) were drawn with half-written matrices:
        mirrored / stretched glyphs. drawFrame's own wait then returns at once. */
+    const bool profileTurn = VANILLA_profileActive();
+    double profileTime = profileTurn ? VANILLA_profileNow() : 0.0;
+    const double profileTurnStart = profileTime;
     if (vulkan.inFlightFence != VK_NULL_HANDLE) {
         vkWaitForFences(vulkan.device, 1, &vulkan.inFlightFence, VK_TRUE, UINT64_MAX);
     }
+    VANILLA_VK_profileCollectGpu();   /* the previous frame's timestamps / visible draws (fence just waited) */
+    if (profileTurn) { const double now = VANILLA_profileNow(); VANILLA_profileAdd(VANILLA_PROFILE_CPU_GPU_WAIT_MS, now - profileTime); profileTime = now; }
 
     VANILLA_analyzeStream();
+    if (profileTurn) { const double now = VANILLA_profileNow(); VANILLA_profileAdd(VANILLA_PROFILE_CPU_ANALYZE_MS, now - profileTime); profileTime = now; }
 
     if (didWindowTitleSet) {
         glfwSetWindowTitle(g_glfw.window, windowTitle);
@@ -309,8 +315,11 @@ VANILLA_EXPORT void loop() {
        order) drew a layout made for the old size into the new one: panels stretched / out of line on fast resizes. */
     const bool publishedMinimized = VANILLA_framebufferPublished &&
         (VANILLA_publishedFramebufferWidth == 0 || VANILLA_publishedFramebufferHeight == 0);
+    double profileDrawTime = 0.0;
     if (!publishedMinimized) {
+        const double drawStart = profileTurn ? VANILLA_profileNow() : 0.0;
         VANILLA_VK_drawFrame();
+        if (profileTurn) { profileDrawTime = VANILLA_profileNow() - drawStart; }
     }
     VANILLA_GLFW_pollEvents();
 
@@ -423,6 +432,12 @@ VANILLA_EXPORT void loop() {
     else           { VANILLA_publishedFramebufferWidth = vulkan.swapchainExtent.width; VANILLA_publishedFramebufferHeight = vulkan.swapchainExtent.height; }
     VANILLA_framebufferPublished = true;
 
+    if (profileTurn) {   /* window = everything outside the GPU wait, the analyzer and the draw */
+        const double now = VANILLA_profileNow();
+        VANILLA_profileAdd(VANILLA_PROFILE_CPU_WINDOW_MS, (now - profileTime) - profileDrawTime);
+        VANILLA_profileAdd(VANILLA_PROFILE_CPU_TURN_MS, now - profileTurnStart);
+    }
+    VANILLA_profileEndTurn();
 
     onceinloop = true;
 }
@@ -436,6 +451,7 @@ VANILLA_EXPORT void clean() {
     VANILLA_VK_destroyCaptures();   /* before the textures / HDR resources: their images sit in texture slots */
     VANILLA_VK_destroyCommandBuffers();
     VANILLA_VK_destroyCulling();
+    VANILLA_VK_profileDestroy();
     VANILLA_VK_destroySkinning();
     VANILLA_VK_destroyDebris();
     VANILLA_VK_cleanupIndirectBuffer();

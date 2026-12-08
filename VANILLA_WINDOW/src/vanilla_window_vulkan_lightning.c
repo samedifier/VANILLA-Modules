@@ -1390,3 +1390,10 @@ VANILLA_EXPORT void VANILLA_setAmbientLight(Vec3f color) {
     ambientLight = color;
     lightingInfoDirty = true;
 }
+
+/* Profiling: lights alive (point / spot / directional). lightCount is the highest used slot + 1. */
+uint32_t VANILLA_VK_lightCount(void) {
+    uint32_t alive = 0;
+    for (uint32_t i = 0; lights != NULL && i < lightCount; i++) { if (lights[i].valid != 0) { alive++; } }
+    return alive;
+}

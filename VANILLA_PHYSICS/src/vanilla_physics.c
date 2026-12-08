@@ -1832,8 +1832,18 @@ static void dropSpentForces(float keptCover) {
     forceCount = n;
 }
 
+static double tickMs = 0.0;   /* profiling: the last turn (or manual step), whole */
+
+static void tickSteps(double elapsed);
+
 void VANILLA_PHYSICS_tick(double elapsed) {
     if (manualStep) { lastElapsed = elapsed; timeStarted = true; return; }   /* the game steps (lockstep / replay) */
+    const double t0 = nowMs();
+    tickSteps(elapsed);
+    tickMs = nowMs() - t0;
+}
+
+static void tickSteps(double elapsed) {
     stats.stepsLastTick = 0;
     if (!timeStarted) { lastElapsed = elapsed; timeStarted = true; return; }
 
@@ -2504,6 +2514,49 @@ VANILLA_EXPORT void VANILLA_PHYSICS_getStats(VANILLA_PHYSICS_Stats* out) {
 
 VANILLA_EXPORT uint64_t VANILLA_PHYSICS_getStepIndex(void) { return stepIndex; }
 
+static const char* const profileNames[VANILLA_PHYSICS_PROFILE_COUNT] = {
+    [VANILLA_PHYSICS_PROFILE_TICK_MS]         = "Physics turn (ms)",
+    [VANILLA_PHYSICS_PROFILE_STEPS]           = "Physics steps",
+    [VANILLA_PHYSICS_PROFILE_STEP_MS]         = "Physics step (ms)",
+    [VANILLA_PHYSICS_PROFILE_BROADPHASE_MS]   = "Physics broadphase (ms)",
+    [VANILLA_PHYSICS_PROFILE_NARROWPHASE_MS]  = "Physics narrowphase (ms)",
+    [VANILLA_PHYSICS_PROFILE_SOLVE_MS]        = "Physics solve (ms)",
+    [VANILLA_PHYSICS_PROFILE_BODIES]          = "Bodies",
+    [VANILLA_PHYSICS_PROFILE_STATIC_BODIES]   = "Static bodies",
+    [VANILLA_PHYSICS_PROFILE_AWAKE_BODIES]    = "Awake bodies",
+    [VANILLA_PHYSICS_PROFILE_SLEEPING_BODIES] = "Sleeping bodies",
+    [VANILLA_PHYSICS_PROFILE_PAIRS]           = "Broadphase pairs",
+    [VANILLA_PHYSICS_PROFILE_CONTACTS]        = "Contacts",
+    [VANILLA_PHYSICS_PROFILE_THREADS]         = "Physics threads",
+    [VANILLA_PHYSICS_PROFILE_STEP_INDEX]      = "Physics step index",
+};
+
+VANILLA_EXPORT double VANILLA_PHYSICS_getProfileValue(uint32_t value) {
+    switch (value) {
+        case VANILLA_PHYSICS_PROFILE_TICK_MS:         return tickMs;
+        case VANILLA_PHYSICS_PROFILE_STEPS:           return (double)stats.stepsLastTick;
+        case VANILLA_PHYSICS_PROFILE_STEP_MS:         return stats.stepMs;
+        case VANILLA_PHYSICS_PROFILE_BROADPHASE_MS:   return stats.broadphaseMs;
+        case VANILLA_PHYSICS_PROFILE_NARROWPHASE_MS:  return stats.narrowphaseMs;
+        case VANILLA_PHYSICS_PROFILE_SOLVE_MS:        return stats.solveMs;
+        case VANILLA_PHYSICS_PROFILE_BODIES:          return (double)count;
+        case VANILLA_PHYSICS_PROFILE_STATIC_BODIES:   return (double)staticCount;
+        case VANILLA_PHYSICS_PROFILE_AWAKE_BODIES:    return count > staticCount + sleepingCount ? (double)(count - staticCount - sleepingCount) : 0.0;
+        case VANILLA_PHYSICS_PROFILE_SLEEPING_BODIES: return (double)sleepingCount;
+        case VANILLA_PHYSICS_PROFILE_PAIRS:           return (double)stats.pairCount;
+        case VANILLA_PHYSICS_PROFILE_CONTACTS:        return (double)stats.contactCount;
+        case VANILLA_PHYSICS_PROFILE_THREADS:         return (double)stats.threadCount;
+        case VANILLA_PHYSICS_PROFILE_STEP_INDEX:      return (double)stepIndex;
+        default:                                      return 0.0;
+    }
+}
+
+VANILLA_EXPORT const char* VANILLA_PHYSICS_getProfileName(uint32_t value) {
+    return value < VANILLA_PHYSICS_PROFILE_COUNT ? profileNames[value] : "";
+}
+
+VANILLA_EXPORT uint32_t VANILLA_PHYSICS_getProfileValueCount(void) { return VANILLA_PHYSICS_PROFILE_COUNT; }
+
 /* 0..1 between the last two steps (getTransforms already uses it). */
 VANILLA_EXPORT float VANILLA_PHYSICS_getAlpha(void) { return currentAlpha(); }
 
@@ -2528,9 +2581,11 @@ VANILLA_EXPORT uint32_t VANILLA_PHYSICS_getManualStep(void) { return manualStep 
 VANILLA_EXPORT VANILLA_PHYSICS_RESULT VANILLA_PHYSICS_step(void) {
     REQUIRE_STARTED();
     if (!manualStep) { return VANILLA_PHYSICS_ERR_INVALID_ARGUMENT; }
+    const double t0 = nowMs();
     foldFrameForces((float)stepTime);
     step();
     if (forceCount > 0) { dropSpentForces(0.0f); }
+    tickMs = nowMs() - t0;
     stats.stepsLastTick = 1;
     manualAlpha = 0.0f;
     return VANILLA_PHYSICS_SUCCESS;

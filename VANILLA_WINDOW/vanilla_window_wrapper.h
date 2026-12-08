@@ -730,6 +730,48 @@ typedef enum {
     VANILLA_CULLING_FRUSTUM_OCCLUSION   /* + entities hidden behind others (main camera, previous frame depth) */
 } VANILLA_Culling;
 
+/* Profiling (VANILLA_setProfiling / VANILLA_getProfileValue): one value per call, the last finished frame.
+   CPU times are this module's turn; GPU times come from timestamp queries one frame late. Times in milliseconds,
+   counts as numbers, memory in bytes. A newer module may know more values: ask VANILLA_getProfileValueCount and
+   VANILLA_getProfileName instead of relying on VANILLA_PROFILE_COUNT; unknown values read 0. */
+typedef enum {
+    VANILLA_PROFILE_CPU_TURN_MS = 0,        /* the whole module turn (loop) */
+    VANILLA_PROFILE_CPU_GPU_WAIT_MS,        /* waiting for the previous frame on the GPU (large = GPU bound) */
+    VANILLA_PROFILE_CPU_ANALYZE_MS,         /* ANYCORE changes -> GPU tables (transforms, draw lists) */
+    VANILLA_PROFILE_CPU_ACQUIRE_MS,         /* next swapchain image */
+    VANILLA_PROFILE_CPU_RECORD_MS,          /* command buffer recording */
+    VANILLA_PROFILE_CPU_SUBMIT_MS,          /* queue submit */
+    VANILLA_PROFILE_CPU_PRESENT_MS,         /* present (v-sync waits show here) */
+    VANILLA_PROFILE_CPU_WINDOW_MS,          /* events, window requests, swapchain rebuilds */
+    VANILLA_PROFILE_GPU_FRAME_MS,           /* the whole command buffer */
+    VANILLA_PROFILE_GPU_UPLOAD_MS,          /* buffer copies of the frame */
+    VANILLA_PROFILE_GPU_LIGHTING_MS,        /* light volume bake */
+    VANILLA_PROFILE_GPU_ENVIRONMENT_MS,     /* atmosphere, sky, environment lighting */
+    VANILLA_PROFILE_GPU_DEFORM_MS,          /* skinning + morph targets */
+    VANILLA_PROFILE_GPU_DEBRIS_MS,          /* GPU debris simulation */
+    VANILLA_PROFILE_GPU_USER_COMPUTE_MS,    /* configureCompute shaders */
+    VANILLA_PROFILE_GPU_SHADOWS_MS,         /* sun cascades + local shadows */
+    VANILLA_PROFILE_GPU_CAPTURES_MS,        /* capture cameras */
+    VANILLA_PROFILE_GPU_CULLING_MS,         /* main camera culling */
+    VANILLA_PROFILE_GPU_PIPELINES_MS,       /* every pipeline the main camera draws (+ sky, grid, Hi-Z, tone mapping) */
+    VANILLA_PROFILE_GPU_POST_PROCESSING_MS, /* post-processing passes */
+    VANILLA_PROFILE_GPU_WINDOW_MS,          /* window content freeze + rounded corners */
+    VANILLA_PROFILE_ENTITIES,               /* live ANYCORE entities */
+    VANILLA_PROFILE_CHANGED_ENTITIES,       /* entities changed this frame (analyzer input) */
+    VANILLA_PROFILE_CHANGED_MODELS,         /* models added / changed this frame */
+    VANILLA_PROFILE_DRAW_CALLS,             /* indirect draw calls, every pass */
+    VANILLA_PROFILE_DRAW_COMMANDS,          /* entity draws before culling, every pass */
+    VANILLA_PROFILE_VISIBLE_DRAWS,          /* entity draws of the main camera after culling (one frame late, 0 without GPU culling) */
+    VANILLA_PROFILE_UPLOAD_BYTES,           /* bytes copied / written to the GPU this frame */
+    VANILLA_PROFILE_LIGHTS,                 /* point / spot / directional lights */
+    VANILLA_PROFILE_GPU_MEMORY_DEVICE,      /* device-local memory allocated by the module (bytes) */
+    VANILLA_PROFILE_GPU_MEMORY_HOST,        /* host-visible GPU memory allocated by the module (bytes) */
+    VANILLA_PROFILE_GPU_ALLOCATIONS,        /* live vkAllocateMemory blocks of the module */
+    VANILLA_PROFILE_SWAPCHAIN_REBUILDS,     /* since start */
+    VANILLA_PROFILE_FRAMES,                 /* frames drawn since start */
+    VANILLA_PROFILE_COUNT
+} VANILLA_ProfileValue;
+
 typedef enum {
     VANILLA_AA_NONE,        /* off (default) */
     VANILLA_AA_MSAA,        /* multisampling: sharp geometry edges, every pipeline */
@@ -1170,6 +1212,13 @@ typedef struct {
        window changes size, the rest one sRGB colour; isWindowContentFrozen = snapshot taken. Optional (NULL). */
     void (*setWindowContentFrozen) (bool frozen, float r, float g, float b);
     bool (*isWindowContentFrozen) (void);
+    /* Profiling (see VANILLA_ProfileValue). setProfiling(true): times + GPU timestamps are measured from the next
+       frame on (off = no queries, nothing measured; counts / memory are always kept). Optional (NULL). */
+    void        (*setProfiling) (bool on);
+    bool        (*isProfiling) (void);
+    double      (*getProfileValue) (uint32_t value);
+    const char* (*getProfileName) (uint32_t value);
+    uint32_t    (*getProfileValueCount) (void);
 
     /*
      * GPU debris (VANILLA_DebrisKindInfo above). setDebrisLimit: before start, once (default 32768 slots, 144 B each;
@@ -1298,6 +1347,11 @@ static inline bool VANILLA_WINDOW_Wrapper_init(VANILLA_WINDOW_Wrapper* w, void* 
     VANILLA_DLSYM(libHandle, "VANILLA_isWindowBorderDrawn", w->isWindowBorderDrawn);       /* optional */
     VANILLA_DLSYM(libHandle, "VANILLA_setWindowContentFrozen", w->setWindowContentFrozen); /* optional */
     VANILLA_DLSYM(libHandle, "VANILLA_isWindowContentFrozen", w->isWindowContentFrozen);   /* optional */
+    VANILLA_DLSYM(libHandle, "VANILLA_setProfiling", w->setProfiling);                     /* optional */
+    VANILLA_DLSYM(libHandle, "VANILLA_isProfiling", w->isProfiling);                       /* optional */
+    VANILLA_DLSYM(libHandle, "VANILLA_getProfileValue", w->getProfileValue);               /* optional */
+    VANILLA_DLSYM(libHandle, "VANILLA_getProfileName", w->getProfileName);                 /* optional */
+    VANILLA_DLSYM(libHandle, "VANILLA_getProfileValueCount", w->getProfileValueCount);     /* optional */
     VANILLA_DLSYM(libHandle, "VANILLA_isWindowVisible", w->isWindowVisible);
     VANILLA_DLSYM(libHandle, "VANILLA_getMonitorSize", w->getMonitorSize);
     VANILLA_DLSYM(libHandle, "VANILLA_setWindowStartSize", w->setWindowStartSize);   /* optional */

@@ -305,6 +305,7 @@ static int VANILLA_VK_recreateSizeDependentResources(void) {
 }
 
 int VANILLA_VK_recreateSwapchain(void) {
+    VANILLA_profileSwapchainRebuilt();
     VkResult result = vkDeviceWaitIdle(vulkan.device);
 
     if (result != VK_SUCCESS) {

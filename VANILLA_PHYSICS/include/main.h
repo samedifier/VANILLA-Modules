@@ -231,6 +231,26 @@ typedef struct {
     uint32_t threadCount;          /* threads the step uses */
 } VANILLA_PHYSICS_Stats;
 
+/* Profiling (getProfileValue): one value per call, the last module turn (or the last manual step). Times in
+   milliseconds. A newer module may know more values: ask getProfileValueCount / getProfileName; unknown read 0. */
+typedef enum {
+    VANILLA_PHYSICS_PROFILE_TICK_MS = 0,        /* the whole module turn (every step of it) */
+    VANILLA_PHYSICS_PROFILE_STEPS,              /* fixed steps run in that turn */
+    VANILLA_PHYSICS_PROFILE_STEP_MS,            /* the last step, whole */
+    VANILLA_PHYSICS_PROFILE_BROADPHASE_MS,      /* last step: tree build + pair search */
+    VANILLA_PHYSICS_PROFILE_NARROWPHASE_MS,     /* last step: contact points */
+    VANILLA_PHYSICS_PROFILE_SOLVE_MS,           /* last step: solver + integration */
+    VANILLA_PHYSICS_PROFILE_BODIES,             /* every body */
+    VANILLA_PHYSICS_PROFILE_STATIC_BODIES,
+    VANILLA_PHYSICS_PROFILE_AWAKE_BODIES,       /* dynamic bodies not asleep */
+    VANILLA_PHYSICS_PROFILE_SLEEPING_BODIES,
+    VANILLA_PHYSICS_PROFILE_PAIRS,              /* broadphase pairs of the last step */
+    VANILLA_PHYSICS_PROFILE_CONTACTS,           /* touching pairs of the last step */
+    VANILLA_PHYSICS_PROFILE_THREADS,            /* threads the step uses */
+    VANILLA_PHYSICS_PROFILE_STEP_INDEX,         /* steps since start */
+    VANILLA_PHYSICS_PROFILE_COUNT
+} VANILLA_PHYSICS_ProfileValue;
+
 /* Character controller (moveCharacter): a KINEMATIC body (a capsule, usually) that the game walks. It slides along
    walls, climbs steps up to stepHeight and slopes up to maxSlope, sticks to the ground going down (snapDistance),
    rides moving platforms, pushes dynamic bodies (by mass) and weighs on the ones it stands on. Other bodies and

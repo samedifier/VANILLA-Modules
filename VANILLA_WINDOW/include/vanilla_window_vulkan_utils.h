@@ -516,4 +516,22 @@ static inline int VANILLA_VK_init() {
     return 0;
 }
     
+
+/* Profiling (vanilla_window_profile.c). Values = VANILLA_ProfileValue (main.h). */
+double   VANILLA_profileNow(void);                                   /* ms, monotonic */
+bool     VANILLA_profileActive(void);                                /* times + GPU marks wanted */
+void     VANILLA_profileAdd(uint32_t value, double amount);          /* this turn */
+void     VANILLA_profileFrameDrawn(void);
+void     VANILLA_profileSwapchainRebuilt(void);
+void     VANILLA_profileTrackAllocation(VkDeviceMemory memory, VkDeviceSize size, VkMemoryPropertyFlags properties);
+void     VANILLA_profileForgetAllocation(VkDeviceMemory memory);
+void     VANILLA_VK_profileBeginCommands(VkCommandBuffer commandBuffer);
+void     VANILLA_VK_profileMark(VkCommandBuffer commandBuffer, uint32_t section);
+void     VANILLA_VK_profileCollectGpu(void);
+void     VANILLA_profileEndTurn(void);
+void     VANILLA_VK_profileDestroy(void);
+void     VANILLA_VK_cullProfileRecord(VkCommandBuffer commandBuffer);  /* after the main camera's cull */
+uint32_t VANILLA_VK_cullProfileCollect(void);                         /* after the fence */
+uint32_t VANILLA_VK_lightCount(void);
+
 #endif // VANILLA_WINDOW_VULKAN_UTILS_H

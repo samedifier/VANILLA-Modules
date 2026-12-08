@@ -226,6 +226,26 @@ typedef struct {
     uint32_t threadCount;          /* threads the step uses */
 } VANILLA_PHYSICS_Stats;
 
+/* Profiling (getProfileValue): one value per call, the last module turn (or the last manual step). Times in
+   milliseconds. A newer module may know more values: ask getProfileValueCount / getProfileName; unknown read 0. */
+typedef enum {
+    VANILLA_PHYSICS_PROFILE_TICK_MS = 0,        /* the whole module turn (every step of it) */
+    VANILLA_PHYSICS_PROFILE_STEPS,              /* fixed steps run in that turn */
+    VANILLA_PHYSICS_PROFILE_STEP_MS,            /* the last step, whole */
+    VANILLA_PHYSICS_PROFILE_BROADPHASE_MS,      /* last step: tree build + pair search */
+    VANILLA_PHYSICS_PROFILE_NARROWPHASE_MS,     /* last step: contact points */
+    VANILLA_PHYSICS_PROFILE_SOLVE_MS,           /* last step: solver + integration */
+    VANILLA_PHYSICS_PROFILE_BODIES,             /* every body */
+    VANILLA_PHYSICS_PROFILE_STATIC_BODIES,
+    VANILLA_PHYSICS_PROFILE_AWAKE_BODIES,       /* dynamic bodies not asleep */
+    VANILLA_PHYSICS_PROFILE_SLEEPING_BODIES,
+    VANILLA_PHYSICS_PROFILE_PAIRS,              /* broadphase pairs of the last step */
+    VANILLA_PHYSICS_PROFILE_CONTACTS,           /* touching pairs of the last step */
+    VANILLA_PHYSICS_PROFILE_THREADS,            /* threads the step uses */
+    VANILLA_PHYSICS_PROFILE_STEP_INDEX,         /* steps since start */
+    VANILLA_PHYSICS_PROFILE_COUNT
+} VANILLA_PHYSICS_ProfileValue;
+
 /* Character controller (moveCharacter): a KINEMATIC body (a capsule, usually) that the game walks. It slides along
    walls, climbs steps up to stepHeight and slopes up to maxSlope, sticks to the ground going down (snapDistance),
    rides moving platforms, pushes dynamic bodies (by mass) and weighs on the ones it stands on. Other bodies and
@@ -387,6 +407,10 @@ typedef struct {
     VANILLA_PHYSICS_RESULT (*getTransforms) (const VANILLA_PHYSICS_BodyTransform** outTransforms, uint32_t* outCount);
 
     void     (*getStats) (VANILLA_PHYSICS_Stats* outStats);
+    /* Profiling (see VANILLA_PHYSICS_ProfileValue): always measured, no switch. Optional (NULL). */
+    double      (*getProfileValue) (uint32_t value);
+    const char* (*getProfileName) (uint32_t value);
+    uint32_t    (*getProfileValueCount) (void);
     uint64_t (*getStepIndex) (void);
     float    (*getAlpha) (void);
     /* Manual stepping (lockstep networking, replays): setManualStep(1) and loop() no longer steps; the game calls
@@ -460,6 +484,9 @@ static inline bool VANILLA_PHYSICS_Wrapper_init(VANILLA_PHYSICS_Wrapper* w, void
     VANILLA_DLSYM(libHandle, "VANILLA_PHYSICS_shapecastAll", w->shapecastAll);
     VANILLA_DLSYM(libHandle, "VANILLA_PHYSICS_getTransforms", w->getTransforms);
     VANILLA_DLSYM(libHandle, "VANILLA_PHYSICS_getStats", w->getStats);
+    VANILLA_DLSYM(libHandle, "VANILLA_PHYSICS_getProfileValue", w->getProfileValue);           /* optional */
+    VANILLA_DLSYM(libHandle, "VANILLA_PHYSICS_getProfileName", w->getProfileName);             /* optional */
+    VANILLA_DLSYM(libHandle, "VANILLA_PHYSICS_getProfileValueCount", w->getProfileValueCount); /* optional */
     VANILLA_DLSYM(libHandle, "VANILLA_PHYSICS_getStepIndex", w->getStepIndex);
     VANILLA_DLSYM(libHandle, "VANILLA_PHYSICS_getAlpha", w->getAlpha);
     VANILLA_DLSYM(libHandle, "VANILLA_PHYSICS_setManualStep", w->setManualStep);
