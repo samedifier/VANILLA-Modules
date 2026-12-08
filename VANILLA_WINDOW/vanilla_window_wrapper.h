@@ -1157,6 +1157,17 @@ typedef struct {
     /* Before start: the window is created at widthFraction of the primary monitor's width, height = width / aspect
        (at most maxHeightFraction of its height), centred. Optional (older modules: NULL). */
     void (*setWindowStartSize) (float widthFraction, float aspect, float maxHeightFraction);
+    /* Rounded window corners in pixels (Windows 11 uses 8). > 0 before start = transparent window; maximized /
+       fullscreen draw square. Needs a compositor, otherwise the corners stay square. Optional (older modules: NULL). */
+    void (*setWindowCornerRadius) (float pixels);
+    /* Window border along the rounded edge (colour like a material baseColor), hidden when maximized / fullscreen;
+       isWindowBorderDrawn = the module really draws it (transparent window). Optional (NULL). */
+    void (*setWindowBorder) (float pixels, float r, float g, float b);
+    bool (*isWindowBorderDrawn) (void);
+    /* Window size preview: true = the next frame becomes a snapshot that stays at its screen position while the
+       window changes size, the rest one sRGB colour; isWindowContentFrozen = snapshot taken. Optional (NULL). */
+    void (*setWindowContentFrozen) (bool frozen, float r, float g, float b);
+    bool (*isWindowContentFrozen) (void);
 
     /*
      * GPU debris (VANILLA_DebrisKindInfo above). setDebrisLimit: before start, once (default 32768 slots, 144 B each;
@@ -1280,6 +1291,11 @@ static inline bool VANILLA_WINDOW_Wrapper_init(VANILLA_WINDOW_Wrapper* w, void* 
     VANILLA_DLSYM(libHandle, "VANILLA_getTextInput", w->getTextInput);
 
     VANILLA_DLSYM(libHandle, "VANILLA_getCursorPosition", w->getCursorPosition);
+    VANILLA_DLSYM(libHandle, "VANILLA_setWindowCornerRadius", w->setWindowCornerRadius);   /* optional */
+    VANILLA_DLSYM(libHandle, "VANILLA_setWindowBorder", w->setWindowBorder);               /* optional */
+    VANILLA_DLSYM(libHandle, "VANILLA_isWindowBorderDrawn", w->isWindowBorderDrawn);       /* optional */
+    VANILLA_DLSYM(libHandle, "VANILLA_setWindowContentFrozen", w->setWindowContentFrozen); /* optional */
+    VANILLA_DLSYM(libHandle, "VANILLA_isWindowContentFrozen", w->isWindowContentFrozen);   /* optional */
     VANILLA_DLSYM(libHandle, "VANILLA_isWindowVisible", w->isWindowVisible);
     VANILLA_DLSYM(libHandle, "VANILLA_getMonitorSize", w->getMonitorSize);
     VANILLA_DLSYM(libHandle, "VANILLA_setWindowStartSize", w->setWindowStartSize);   /* optional */

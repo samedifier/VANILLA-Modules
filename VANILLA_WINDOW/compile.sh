@@ -12,6 +12,16 @@ CC=gcc
 
 rm -rf build; mkdir build
 
+# Bundled, modified GLFW 3.4 (external/glfw, see VANILLA_CHANGES.md): static, position independent, X11 + Wayland.
+# Built once into glfw-build/ (not removed with build/); delete glfw-build/ to rebuild it.
+GLFW_BUILD="glfw-build"
+if [ ! -f "$GLFW_BUILD/src/libglfw3.a" ]; then
+    cmake -S external/glfw -B "$GLFW_BUILD" -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+        -DBUILD_SHARED_LIBS=OFF -DGLFW_BUILD_DOCS=OFF -DGLFW_BUILD_TESTS=OFF -DGLFW_BUILD_EXAMPLES=OFF \
+        -DGLFW_BUILD_X11=ON -DGLFW_BUILD_WAYLAND=ON > /dev/null
+    cmake --build "$GLFW_BUILD" -j > /dev/null
+fi
+
 $CC -shared -fPIC \
     $CORE_SRC/main.c \
     $CORE_SRC/vanilla_analyzer.c \
@@ -28,6 +38,8 @@ $CC -shared -fPIC \
     $CORE_SRC/vanilla_window_vulkan_commandpool.c \
     $CORE_SRC/vanilla_window_vulkan_commandbuffer.c \
     $CORE_SRC/vanilla_window_vulkan_capture.c \
+    $CORE_SRC/vanilla_window_vulkan_corners.c \
+    $CORE_SRC/vanilla_window_vulkan_freeze.c \
     $CORE_SRC/vanilla_window_vulkan_sync.c \
     $CORE_SRC/vanilla_window_vulkan_draw.c \
     $CORE_SRC/vanilla_window_vulkan_buffers.c \
@@ -49,10 +61,11 @@ $CC -shared -fPIC \
     $CORE_SRC/vanilla_window_vulkan_grid.c \
     $CORE_SRC/vanilla_window_vulkan_skin.c \
     $CORE_SRC/vanilla_window_vulkan_cull.c \
+    -Iexternal/glfw/include \
     -I$CORE_INCLUDE \
     -I$EXTRA_INCLUDE \
     -Wall -O3 \
     -o $CORE_OUT \
-    -lglfw -lvulkan -lm
+    "$GLFW_BUILD/src/libglfw3.a" -lvulkan -lm -ldl -lpthread
 
 echo "done"

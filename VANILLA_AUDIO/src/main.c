@@ -46,7 +46,6 @@ VANILLA_EXPORT void start(uint32_t buildid) {
         return;
     }
 
-    printf("[VANILLA AUDIO] initalized without an error\n");
     atomic_store(&moduleState, VANILLA_AUDIO_STATE_RUNNING);
 }
 

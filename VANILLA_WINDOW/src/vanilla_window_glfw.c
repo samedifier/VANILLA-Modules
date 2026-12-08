@@ -62,7 +62,6 @@ static void VANILLA_GLFW_choosePlatform(void) {
 
     if (x11Display != NULL && x11Display[0] != '\0' && glfwPlatformSupported(GLFW_PLATFORM_X11)) {
         glfwInitHint(GLFW_PLATFORM, GLFW_PLATFORM_X11);
-        printf("[VANILLA WINDOW] Wayland session: running through XWayland (X11)\n");
     }
     else {
         printf("[VANILLA WINDOW] Wayland session without XWayland: native Wayland, moving the window and "
@@ -137,6 +136,11 @@ VANILLA_EXPORT void VANILLA_getDropPosition(unsigned int* x, unsigned int* y) {
    its own decorations and resizes through setWindowSize). */
 bool windowDecorated = false;
 
+bool VANILLA_windowTransparent(void);   /* main.c: VANILLA_setWindowCornerRadius before start */
+void VANILLA_windowTransparencyResult(bool transparent);
+bool VANILLA_isWindowFullscreen(void);
+
+
 /* VANILLA_setWindowStartSize: the window is CREATED at a size from the primary monitor (no resize after start:
    resizing an undecorated, non-resizable X11 window at run time left NVIDIA swapchains OUT_OF_DATE for good). */
 static float startWidthFraction = 0.0f, startAspect = 0.0f, startMaxHeightFraction = 0.0f;
@@ -166,9 +170,13 @@ int VANILLA_GLFW_createWindow(unsigned int width, unsigned int height) {
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
     glfwWindowHint(GLFW_DECORATED, windowDecorated ? GLFW_TRUE : GLFW_FALSE);
     glfwWindowHint(GLFW_RESIZABLE, windowDecorated ? GLFW_TRUE : GLFW_FALSE);
+    /* Rounded corners need an alpha channel (32-bit visual, bundled GLFW). Only for windowed windows: a window that
+       starts fullscreen stays opaque (cheaper for the compositor; it never shows corners). */
+    glfwWindowHint(GLFW_TRANSPARENT_FRAMEBUFFER, (VANILLA_windowTransparent() && !VANILLA_isWindowFullscreen()) ? GLFW_TRUE : GLFW_FALSE);
 
     g_glfw.window = glfwCreateWindow((int)width, (int)height, windowTitle, NULL, NULL);
     glfwHideWindow(g_glfw.window);
+    if (g_glfw.window) { VANILLA_windowTransparencyResult(glfwGetWindowAttrib(g_glfw.window, GLFW_TRANSPARENT_FRAMEBUFFER) == GLFW_TRUE); }
 
     if (!g_glfw.window) {
         printf("[VANILLA] GLFW window creation failed\n");
@@ -241,12 +249,23 @@ VANILLA_EXPORT void VANILLA_getGlobalCursorPosition(int* x, int* y) {
     *y = wy + (int)floor(dy);
 }
 
+extern uint32_t VANILLA_publishedFramebufferWidth, VANILLA_publishedFramebufferHeight;   /* main.c loop */
+extern bool VANILLA_framebufferPublished;
+
 /*
- * The window's framebuffer size in pixels: what the renderer sizes the swapchain (and the UI aspect ratio)
- * from this frame. getWindowSize returns the last requested size instead.
+ * The window's framebuffer size in pixels = the swapchain size the module decided in its last turn (main.c loop).
+ * It does not change during an app frame, so every layout in that frame uses the same size even while the window
+ * is being resized (a live glfwGetFramebufferSize asks the X server and could change between two calls).
+ * Before the first loop: the live size. 0 x 0 = minimized. getWindowSize returns the last requested size instead.
  */
 VANILLA_EXPORT void VANILLA_getFramebufferSize(unsigned int* width, unsigned int* height) {
     if (width == NULL || height == NULL) { return; }
+
+    if (VANILLA_framebufferPublished) {
+        *width  = VANILLA_publishedFramebufferWidth;
+        *height = VANILLA_publishedFramebufferHeight;
+        return;
+    }
 
     int w = 0, h = 0;
     glfwGetFramebufferSize(g_glfw.window, &w, &h);

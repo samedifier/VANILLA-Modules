@@ -48,6 +48,8 @@ static bool     timeStarted = false;
 static double   lastElapsed = 0.0;
 static double   accumulator = 0.0;
 static uint64_t stepIndex   = 0;
+static bool     manualStep  = false;   /* setManualStep: the game steps (VANILLA_PHYSICS_step), loop() does not */
+static float    manualAlpha = 1.0f;    /* setAlpha: interpolation in manual mode */
 
 static V3 gravity = { 0.0f, -9.81f, 0.0f };
 
@@ -1829,6 +1831,7 @@ static void dropSpentForces(float keptCover) {
 }
 
 void VANILLA_PHYSICS_tick(double elapsed) {
+    if (manualStep) { lastElapsed = elapsed; timeStarted = true; return; }   /* the game steps (lockstep / replay) */
     stats.stepsLastTick = 0;
     if (!timeStarted) { lastElapsed = elapsed; timeStarted = true; return; }
 
@@ -2466,11 +2469,15 @@ static void jobTransformFill(void* ctx, uint32_t begin, uint32_t end) {
     }
 }
 
+static float currentAlpha(void) {
+    float alpha = manualStep ? manualAlpha : (float)(accumulator / stepTime);
+    return alpha > 1.0f ? 1.0f : (alpha < 0.0f ? 0.0f : alpha);
+}
+
 VANILLA_EXPORT VANILLA_PHYSICS_RESULT VANILLA_PHYSICS_getTransforms(const VANILLA_PHYSICS_BodyTransform** outTransforms, uint32_t* outCount) {
     REQUIRE_STARTED();
     if (!outTransforms || !outCount) { return VANILLA_PHYSICS_ERR_NULL_POINTER; }
-    float alpha = (float)(accumulator / stepTime);
-    if (alpha > 1.0f) { alpha = 1.0f; }
+    float alpha = currentAlpha();
     const uint32_t blocks = jobsBlocks(count, BODY_GRAIN);
     if (!growArray(&transformBlocks, &transformBlockCapacity, blocks)) { return VANILLA_PHYSICS_ERR_ALLOC_FAILED; }
     jobsFor(count, BODY_GRAIN, jobTransformCount, NULL);
@@ -2496,7 +2503,77 @@ VANILLA_EXPORT void VANILLA_PHYSICS_getStats(VANILLA_PHYSICS_Stats* out) {
 VANILLA_EXPORT uint64_t VANILLA_PHYSICS_getStepIndex(void) { return stepIndex; }
 
 /* 0..1 between the last two steps (getTransforms already uses it). */
-VANILLA_EXPORT float VANILLA_PHYSICS_getAlpha(void) { return (float)(accumulator / stepTime); }
+VANILLA_EXPORT float VANILLA_PHYSICS_getAlpha(void) { return currentAlpha(); }
+
+/* ---------------------------------------------------------------- manual stepping (lockstep, replays) */
+
+/* on: loop() stops stepping; the game calls VANILLA_PHYSICS_step() once per simulation tick (main thread, e.g. once
+   per VANILLA_NETWORK tick that every player's inputs arrived for) and setAlpha() for drawing between steps. The
+   forces of addForce / addTorque given before a step act on exactly that step (force x stepTime). Switching drops
+   what the accumulator held. */
+VANILLA_EXPORT VANILLA_PHYSICS_RESULT VANILLA_PHYSICS_setManualStep(uint32_t on) {
+    REQUIRE_STARTED();
+    manualStep = on != 0;
+    accumulator = 0.0;
+    manualAlpha = 1.0f;
+    stats.stepsLastTick = 0;
+    return VANILLA_PHYSICS_SUCCESS;
+}
+
+VANILLA_EXPORT uint32_t VANILLA_PHYSICS_getManualStep(void) { return manualStep ? 1u : 0u; }
+
+/* Manual mode: one fixed step of stepTime now. Same results as the steps loop() runs. */
+VANILLA_EXPORT VANILLA_PHYSICS_RESULT VANILLA_PHYSICS_step(void) {
+    REQUIRE_STARTED();
+    if (!manualStep) { return VANILLA_PHYSICS_ERR_INVALID_ARGUMENT; }
+    foldFrameForces((float)stepTime);
+    step();
+    if (forceCount > 0) { dropSpentForces(0.0f); }
+    stats.stepsLastTick = 1;
+    manualAlpha = 0.0f;
+    return VANILLA_PHYSICS_SUCCESS;
+}
+
+/* Manual mode: where between the last two steps to draw (0 = the previous step, 1 = the last one). */
+VANILLA_EXPORT void VANILLA_PHYSICS_setAlpha(float alpha) {
+    manualAlpha = alpha > 1.0f ? 1.0f : (alpha < 0.0f ? 0.0f : alpha);
+}
+
+/* A 64-bit fingerprint of the simulation: step index, gravity and every body's handle, pose, velocity and sleep
+   state, bit for bit, in body order (which only depends on the API call sequence). Two runs that got the same
+   calls in the same order give the same hash on any machine / thread count / SIMD width; the first step where
+   they differ is where a desync started. About 1 ms per 100k bodies. */
+static inline uint64_t hashWord(uint64_t h, uint32_t w) {
+    h ^= w;
+    h *= 0x100000001B3ull;
+    return h ^ (h >> 29);
+}
+static inline uint64_t hashFloat(uint64_t h, float f) {
+    uint32_t w;
+    memcpy(&w, &f, 4);
+    return hashWord(h, w);
+}
+
+VANILLA_EXPORT VANILLA_PHYSICS_RESULT VANILLA_PHYSICS_getStateHash(uint64_t* outHash) {
+    REQUIRE_STARTED();
+    if (!outHash) { return VANILLA_PHYSICS_ERR_NULL_POINTER; }
+    uint64_t h = 0xCBF29CE484222325ull;
+    h = hashWord(h, (uint32_t)stepIndex);
+    h = hashWord(h, (uint32_t)(stepIndex >> 32));
+    h = hashFloat(h, gravity.x); h = hashFloat(h, gravity.y); h = hashFloat(h, gravity.z);
+    h = hashWord(h, count);
+    for (uint32_t i = 0; i < count; i++) {
+        h = hashWord(h, dSlot[i]);
+        h = hashWord(h, slotGen[dSlot[i]] | ((uint32_t)dType[i] << 16) | ((uint32_t)dSleeping[i] << 24));
+        if (dType[i] == VANILLA_PHYSICS_BODY_STATIC) { continue; }
+        h = hashFloat(h, dPos[i].x); h = hashFloat(h, dPos[i].y); h = hashFloat(h, dPos[i].z);
+        h = hashFloat(h, dRot[i].x); h = hashFloat(h, dRot[i].y); h = hashFloat(h, dRot[i].z); h = hashFloat(h, dRot[i].w);
+        h = hashFloat(h, dLinVel[i].x); h = hashFloat(h, dLinVel[i].y); h = hashFloat(h, dLinVel[i].z);
+        h = hashFloat(h, dAngVel[i].x); h = hashFloat(h, dAngVel[i].y); h = hashFloat(h, dAngVel[i].z);
+    }
+    *outHash = h;
+    return VANILLA_PHYSICS_SUCCESS;
+}
 
 /* ---------------------------------------------------------------- settings */
 

@@ -109,6 +109,18 @@ int VANILLA_VK_createSwapchain(VkSwapchainKHR oldSwapchain) {
     const VkExtent2D extent = VANILLA_VK_chooseExtent(&capabilities);
     if (extent.width == 0 || extent.height == 0) { return 1; }   /* minimized: no swapchain possible */
 
+    /* Rounded corners: let the compositor use our alpha (INHERIT = the 32-bit visual decides; X11 + NVIDIA offer it). */
+    VkCompositeAlphaFlagBitsKHR compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    if (VANILLA_windowTransparent() && !VANILLA_isWindowFullscreen()) {   /* fullscreen: opaque, no corners */
+        if (capabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR) { compositeAlpha = VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR; }
+        else if (capabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR) { compositeAlpha = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR; }
+    }
+
+    /* Copies in and out of the swapchain images: VANILLA_setWindowContentFrozen (freeze.c). */
+    const VkImageUsageFlags transferUsage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    vulkan.swapchainTransfer = (capabilities.supportedUsageFlags & transferUsage) == transferUsage;
+    const VkImageUsageFlags imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | (vulkan.swapchainTransfer ? transferUsage : 0);
+
     VkSwapchainCreateInfoKHR createInfo = {
         .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
         .surface = vulkan.surface,
@@ -117,10 +129,10 @@ int VANILLA_VK_createSwapchain(VkSwapchainKHR oldSwapchain) {
         .imageColorSpace = surfaceFormat.colorSpace,
         .imageExtent = extent,
         .imageArrayLayers = 1,
-        .imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+        .imageUsage = imageUsage,
         .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
         .preTransform = capabilities.currentTransform,
-        .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
+        .compositeAlpha = compositeAlpha,
         .presentMode = presentMode,
         .clipped = VK_TRUE,
         .oldSwapchain = oldSwapchain
@@ -332,7 +344,6 @@ int VANILLA_VK_recreateSwapchain(void) {
         VkBool32 present = VK_FALSE;
         vkGetPhysicalDeviceSurfaceSupportKHR(vulkan.physicalDevice, vulkan.presentQueueFamily, vulkan.surface, &present);
         if (!present) { printf("[VANILLA WINDOW] the new surface cannot be presented by the present queue\n"); }
-        printf("[VANILLA WINDOW] surface made again (the swapchain stayed out of date at its own size)\n");
     }
     if (VANILLA_VK_createSwapchain(VK_NULL_HANDLE)) { return 1; }
 
@@ -358,7 +369,6 @@ int VANILLA_VK_recreateSwapchain(void) {
             printf("[VANILLA WINDOW] resize: rebuilding render targets failed\n");
             return 1;
         }
-        printf("[VANILLA WINDOW] resized to %ux%u\n", vulkan.swapchainExtent.width, vulkan.swapchainExtent.height);
     }
 
     /* The depth image is recreated on every swapchain rebuild (even VSync): the occlusion pyramid's reads too. */

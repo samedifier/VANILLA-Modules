@@ -278,7 +278,5 @@ int VANILLA_VK_applyAntiAliasingChanges(void) {
     if (VANILLA_VK_createGridPipeline()) { return 1; }
     VANILLA_VK_recreateHiZ();                            /* the MSAA depth it reads was recreated */
 
-    printf("[VANILLA WINDOW] anti-aliasing: MSAA x%u%s\n",
-        (uint32_t)appliedSamples, typeUsesFxaa(appliedType) ? " + FXAA" : "");
     return 0;
 }

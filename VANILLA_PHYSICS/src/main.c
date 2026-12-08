@@ -35,7 +35,6 @@ VANILLA_EXPORT void start(uint32_t buildid) {
         return;
     }
 
-    printf("[VANILLA PHYSICS] initalized without an error\n");
     didstart = true;
 }
 

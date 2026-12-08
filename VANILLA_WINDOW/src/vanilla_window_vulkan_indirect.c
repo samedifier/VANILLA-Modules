@@ -80,7 +80,11 @@ static uint32_t                      sortCapacity = 0;
 
 static VkBuffer       stagingBuffer = VK_NULL_HANDLE;
 static VkDeviceMemory stagingMemory = VK_NULL_HANDLE;
-static VkDrawIndexedIndirectCommand* commands = NULL;  /* staging, per pipeline: [p * capacity, + count) */
+static VkDrawIndexedIndirectCommand* commands = NULL;  /* CPU lists, per pipeline: [p * capacity, + count) */
+/* Mapped staging. The lists are edited in CPU memory (API calls in the app's turn, the analyzer before the frame
+   fence) and only the dirty ranges are copied here while recording, when the previous frame is finished: editing
+   the staging directly raced with the GPU's copy of the previous frame (draws went missing while resizing). */
+static VkDrawIndexedIndirectCommand* stagingCommands = NULL;
 
 static uint32_t* denseToSlot  = NULL;   /* per list, same layout as commands          */
 static uint32_t* slotToDense  = NULL;   /* per slot                                   */
@@ -454,6 +458,8 @@ void VANILLA_VK_recordIndirectUpload(VkCommandBuffer commandBuffer) {
 
             if (first <= last) {
                 const VkDeviceSize offset = segmentOffset(p) + (VkDeviceSize)first * sizeof(VkDrawIndexedIndirectCommand);
+                memcpy((char*)stagingCommands + offset, (const char*)commands + offset,
+                       (size_t)(last - first + 1) * sizeof(VkDrawIndexedIndirectCommand));
 
                 regions[regionCount++] = (VkBufferCopy){
                     .srcOffset = offset,
@@ -547,11 +553,13 @@ int VANILLA_VK_initIndirectBuffer(void) {
     if (stagingMemory == VK_NULL_HANDLE) { goto fail; }
     if (vkBindBufferMemory(vulkan.device, stagingBuffer, stagingMemory, 0) != VK_SUCCESS) { goto fail; }
 
-    if (vkMapMemory(vulkan.device, stagingMemory, 0, commandBufferSize, 0, (void**)&commands) != VK_SUCCESS) {
-        commands = NULL;
+    if (vkMapMemory(vulkan.device, stagingMemory, 0, commandBufferSize, 0, (void**)&stagingCommands) != VK_SUCCESS) {
+        stagingCommands = NULL;
         goto fail;
     }
-    memset(commands, 0, commandBufferSize);
+    memset(stagingCommands, 0, commandBufferSize);
+    commands = VANILLA_mmap((size_t)commandBufferSize);   /* zero-filled */
+    if (commands == VANILLA_MAP_FAILED) { commands = NULL; goto fail; }
 
     /* Bookkeeping. */
     vulkan.entityPipelineIndices = VANILLA_mmap(sizeof(uint16_t) * entityCapacity);
@@ -620,9 +628,11 @@ fail:
     } while (0)
 
 void VANILLA_VK_cleanupIndirectBuffer(void) {
-    if (commands != NULL && stagingMemory != VK_NULL_HANDLE) {
+    if (stagingCommands != NULL && stagingMemory != VK_NULL_HANDLE) {
         vkUnmapMemory(vulkan.device, stagingMemory);
     }
+    stagingCommands = NULL;
+    if (commands != NULL) { VANILLA_munmap(commands, (size_t)commandBufferSize); }
     commands = NULL;
 
     if (stagingBuffer != VK_NULL_HANDLE) {

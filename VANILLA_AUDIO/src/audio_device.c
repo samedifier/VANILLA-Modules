@@ -85,9 +85,6 @@ bool audioDeviceOpen(AudioRing* ring, uint32_t sampleRate, uint32_t channels, ui
     }
 
     deviceOpen = true;
-    printf("[VANILLA AUDIO] output: %s, %s, %u Hz (hardware %u Hz), %u ch\n",
-           audioDeviceBackendName(), device.playback.name, device.sampleRate,
-           device.playback.internalSampleRate, device.playback.channels);
     return true;
 }
 

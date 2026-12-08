@@ -439,6 +439,7 @@ static void refreshMaterials(void) {
         m.flags1 &= ~VANILLA_ENTITYFLAGS1_NO_RENDER;   /* a hidden template still draws its debris */
         if (k->materialWritten && memcmp(&m, &k->material, sizeof(m)) == 0) { continue; }
         for (uint32_t s = 0; s < k->capacity; s++) { tail[k->base + s] = m; }
+        VANILLA_VK_markMaterialSlotsDirty(debrisTransformBase + k->base, k->capacity);
         k->material = m;
         k->materialWritten = true;
     }
@@ -789,8 +790,6 @@ VANILLA_EXPORT VANILLA_WINDOW_RESULT VANILLA_setDebrisWorld(const float* triangl
     sdfOrigin[3] = sdf.voxel;
     memcpy(sdfDims, sdf.dims, sizeof(sdf.dims));
     sdfDims[3] = 1;
-    printf("[VANILLA WINDOW] debris world: %u triangles + %u shapes -> %u x %u x %u voxels of %.2f m (%.1f MB)\n",
-           triangleCount, primitiveCount, sdf.dims[0], sdf.dims[1], sdf.dims[2], sdf.voxel, (double)bytes / 1048576.0);
     VANILLA_sdfFree(&sdf);
     return VANILLA_WINDOW_SUCCESS;
 }

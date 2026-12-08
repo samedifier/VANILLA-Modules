@@ -67,6 +67,10 @@ embed vanilla_window_tonemap_spv.h \
     tonemap_ms.frag.spv VANILLA_toneMapMsFragSpv \
     fxaa.frag.spv       VANILLA_fxaaFragSpv || exit 1
 
+# Rounded window corners (vertex shader = tonemap.vert)
+compile_shader corners.frag "$B/corners.frag.spv" || exit 1
+embed vanilla_window_corners_spv.h corners.frag.spv VANILLA_cornersFragSpv || exit 1
+
 # Atmosphere LUTs + environment lighting (atmosphere.glsl, atmosphere_scatter.glsl, env.glsl)
 compile_shader atmo_transmittance.comp "$B/atmo_transmittance.comp.spv" || exit 1
 compile_shader atmo_multiscatter.comp  "$B/atmo_multiscatter.comp.spv"  || exit 1

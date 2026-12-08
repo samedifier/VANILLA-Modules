@@ -43,6 +43,7 @@ typedef struct {
 
     VkFormat   swapchainFormat;
     VkExtent2D swapchainExtent;
+    bool       swapchainTransfer;   /* images also have TRANSFER_SRC | DST usage (frozen window content) */
 
     uint32_t imageCount;
 
@@ -201,7 +202,8 @@ typedef struct {
     VkBuffer materialUploadBuffer;
     VkDeviceMemory materialUploadMemory;
 
-    void* mappedMaterialBufferPtr;
+    void* mappedMaterialBufferPtr;       /* CPU copy the API writes (material.c); flushed into gpuMaterialPtr in the module's turn */
+    void* gpuMaterialPtr;                /* mapped memory the GPU reads (HOST_VISIBLE) / copies from (staging) */
 
     uint32_t* materialFreeSlots;
     uint16_t* materialGenerations;
@@ -215,7 +217,8 @@ typedef struct {
     VkBuffer materialSlotBuffer;
     VkDeviceMemory materialSlotMemory;
 
-    void* mappedMaterialSlotBufferPtr;
+    void* mappedMaterialSlotBufferPtr;   /* CPU copy (per entity material slot + flags), flushed like the materials */
+    void* gpuMaterialSlotPtr;            /* mapped memory the GPU reads */
 
     VkDescriptorSetLayout computeDescriptorSetLayout;
     VkDescriptorPool      computeDescriptorPool;

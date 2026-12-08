@@ -25,6 +25,8 @@ StandardComponent materialComponent;
 
 static bool didsetmateriallimit = false;
 
+static size_t slotShadowSize = 0, materialShadowSize = 0;   /* sizes of the CPU copies (VANILLA_mmap) */
+
 static int VANILLA_VK_createMaterialUploadBuffer(void) {
     VkDeviceSize size = sizeof(VANILLA_GPUMaterial) * materialLimit;
 
@@ -246,7 +248,49 @@ int VANILLA_VK_createMaterialBuffer(void) {
 
     memset(vulkan.mappedMaterialSlotBufferPtr, 0, slotSize);
 
+    /* CPU copies the API writes; the mapped memory is only touched in the module's turn (VANILLA_VK_flushMaterialShadows). */
+    vulkan.gpuMaterialSlotPtr = vulkan.mappedMaterialSlotBufferPtr;
+    slotShadowSize = (size_t)slotSize;
+    vulkan.mappedMaterialSlotBufferPtr = VANILLA_mmap(slotShadowSize);   /* zero-filled like the GPU copy */
+    vulkan.gpuMaterialPtr = vulkan.mappedMaterialBufferPtr;
+    materialShadowSize = (size_t)materialLimit * sizeof(VANILLA_GPUMaterial);
+    vulkan.mappedMaterialBufferPtr = VANILLA_mmap(materialShadowSize);
+    memcpy(vulkan.mappedMaterialBufferPtr, vulkan.gpuMaterialPtr, materialShadowSize);
+    if (vulkan.mappedMaterialSlotBufferPtr == VANILLA_MAP_FAILED || vulkan.mappedMaterialBufferPtr == VANILLA_MAP_FAILED) { return 1; }
+
     return 0;
+}
+
+/* Dirty ranges of the CPU copies (first .. last, inclusive; first > last = clean). */
+static uint32_t slotDirtyFirst = UINT32_MAX, slotDirtyLast = 0;
+static uint32_t materialDirtyFirst = UINT32_MAX, materialDirtyLast = 0;
+
+void VANILLA_VK_markMaterialSlotsDirty(uint32_t first, uint32_t count) {
+    if (count == 0) { return; }
+    if (first < slotDirtyFirst) { slotDirtyFirst = first; }
+    if (first + count - 1 > slotDirtyLast) { slotDirtyLast = first + count - 1; }
+}
+
+static void markMaterialDirty(uint32_t slot) {
+    if (slot < materialDirtyFirst) { materialDirtyFirst = slot; }
+    if (slot > materialDirtyLast)  { materialDirtyLast = slot; }
+}
+
+void VANILLA_VK_flushMaterialShadows(void) {
+    if (slotDirtyFirst <= slotDirtyLast && vulkan.gpuMaterialSlotPtr != NULL) {
+        const size_t offset = (size_t)slotDirtyFirst * sizeof(VANILLA_GPUMaterialSlot);
+        size_t bytes = (size_t)(slotDirtyLast - slotDirtyFirst + 1) * sizeof(VANILLA_GPUMaterialSlot);
+        if (offset + bytes > slotShadowSize) { bytes = offset < slotShadowSize ? slotShadowSize - offset : 0; }
+        memcpy((char*)vulkan.gpuMaterialSlotPtr + offset, (const char*)vulkan.mappedMaterialSlotBufferPtr + offset, bytes);
+    }
+    if (materialDirtyFirst <= materialDirtyLast && vulkan.gpuMaterialPtr != NULL) {
+        const size_t offset = (size_t)materialDirtyFirst * sizeof(VANILLA_GPUMaterial);
+        size_t bytes = (size_t)(materialDirtyLast - materialDirtyFirst + 1) * sizeof(VANILLA_GPUMaterial);
+        if (offset + bytes > materialShadowSize) { bytes = offset < materialShadowSize ? materialShadowSize - offset : 0; }
+        memcpy((char*)vulkan.gpuMaterialPtr + offset, (const char*)vulkan.mappedMaterialBufferPtr + offset, bytes);
+    }
+    slotDirtyFirst = UINT32_MAX; slotDirtyLast = 0;
+    materialDirtyFirst = UINT32_MAX; materialDirtyLast = 0;
 }
 
 static void VANILLA_VK_destroyMaterialUploadBuffer(void) {
@@ -279,6 +323,16 @@ void VANILLA_VK_destroyMaterialBuffer(void) {
         vulkan.materialGenerations = NULL;
     }
     vulkan.materialFreeSlotCount = 0;
+
+    if (vulkan.mappedMaterialSlotBufferPtr != NULL && slotShadowSize > 0) {
+        VANILLA_munmap(vulkan.mappedMaterialSlotBufferPtr, slotShadowSize);
+        vulkan.mappedMaterialSlotBufferPtr = NULL;
+    }
+    if (vulkan.mappedMaterialBufferPtr != NULL && materialShadowSize > 0) {
+        VANILLA_munmap(vulkan.mappedMaterialBufferPtr, materialShadowSize);
+        vulkan.mappedMaterialBufferPtr = vulkan.gpuMaterialPtr;   /* the mapped one, unmapped below */
+        vulkan.gpuMaterialPtr = NULL;
+    }
 
     if (vulkan.mappedMaterialBufferPtr) {
         if (memoryMode != VANILLA_MEMORY_HOST_VISIBLE) {
@@ -384,6 +438,7 @@ VANILLA_EXPORT VANILLA_WINDOW_RESULT VANILLA_createMaterial(const VANILLA_Materi
     }
 
     ((VANILLA_GPUMaterial*)vulkan.mappedMaterialBufferPtr)[slot] = material;
+    markMaterialDirty(slot);
     materialAlphaModes[slot] = (uint8_t)material.alphaMode;
     if (slot >= vulkan.currentMaterialOffset) { vulkan.currentMaterialOffset = slot + 1; }
 
@@ -407,6 +462,7 @@ VANILLA_EXPORT VANILLA_WINDOW_RESULT VANILLA_destroyMaterial(MaterialID material
     material->flags1 = 0;
     material->flags2 = 0;
     material->flags3 = 0;
+    markMaterialDirty(materialID.slot);
     materialAlphaModes[materialID.slot] = 0;
 
     vulkan.materialFreeSlots[vulkan.materialFreeSlotCount++] = materialID.slot;
@@ -432,6 +488,7 @@ VANILLA_EXPORT VANILLA_WINDOW_RESULT VANILLA_setMaterialComponent(EntityID entit
     gpuMaterial->flags1 = entityFlags1;
     gpuMaterial->flags2 = entityFlags2;
     gpuMaterial->flags3 = entityFlags3;
+    VANILLA_VK_markMaterialSlotsDirty(entityID.slot, 1);
 
     /* NO_RENDER or the alpha mode (opaque / mask / blend list) may have changed: re-evaluate the entity's draw. */
     VANILLA_VK_indirectSetAlphaMode(entityID.slot, materialAlphaModes[materialID.slot]);
@@ -451,6 +508,7 @@ VANILLA_EXPORT VANILLA_WINDOW_RESULT VANILLA_removeMaterialComponent(EntityID en
     gpuMaterial->flags1 = 0;
     gpuMaterial->flags2 = 0;
     gpuMaterial->flags3 = 0;
+    VANILLA_VK_markMaterialSlotsDirty(entityID.slot, 1);
 
     VANILLA_VK_indirectSetAlphaMode(entityID.slot, 0);
     VANILLA_VK_indirectRefresh(entityID.slot);

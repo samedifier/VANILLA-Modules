@@ -387,6 +387,14 @@ typedef struct {
     void     (*getStats) (VANILLA_PHYSICS_Stats* outStats);
     uint64_t (*getStepIndex) (void);
     float    (*getAlpha) (void);
+    /* Manual stepping (lockstep networking, replays): setManualStep(1) and loop() no longer steps; the game calls
+       step() once per simulation tick and setAlpha(0..1) for drawing in between. getStateHash: a bit-exact
+       fingerprint of every body (same calls in the same order = same hash on any machine) for desync checks. */
+    VANILLA_PHYSICS_RESULT (*setManualStep) (uint32_t on);
+    uint32_t (*getManualStep) (void);
+    VANILLA_PHYSICS_RESULT (*step) (void);
+    void     (*setAlpha) (float alpha);
+    VANILLA_PHYSICS_RESULT (*getStateHash) (uint64_t* outHash);
 
     /* Settings. setStepTime / setBodyLimit before start (defaults 1/60 s, 1M bodies: memory is reserved, used
        only as bodies come). setMaxSubsteps (default 4): most steps per module run, the rest of a hitch is dropped. */
@@ -452,6 +460,11 @@ static inline bool VANILLA_PHYSICS_Wrapper_init(VANILLA_PHYSICS_Wrapper* w, void
     VANILLA_DLSYM(libHandle, "VANILLA_PHYSICS_getStats", w->getStats);
     VANILLA_DLSYM(libHandle, "VANILLA_PHYSICS_getStepIndex", w->getStepIndex);
     VANILLA_DLSYM(libHandle, "VANILLA_PHYSICS_getAlpha", w->getAlpha);
+    VANILLA_DLSYM(libHandle, "VANILLA_PHYSICS_setManualStep", w->setManualStep);
+    VANILLA_DLSYM(libHandle, "VANILLA_PHYSICS_getManualStep", w->getManualStep);
+    VANILLA_DLSYM(libHandle, "VANILLA_PHYSICS_step", w->step);
+    VANILLA_DLSYM(libHandle, "VANILLA_PHYSICS_setAlpha", w->setAlpha);
+    VANILLA_DLSYM(libHandle, "VANILLA_PHYSICS_getStateHash", w->getStateHash);
     VANILLA_DLSYM(libHandle, "VANILLA_setStepTime", w->setStepTime);
     VANILLA_DLSYM(libHandle, "VANILLA_setMaxSubsteps", w->setMaxSubsteps);
     VANILLA_DLSYM(libHandle, "VANILLA_setBodyLimit", w->setBodyLimit);
@@ -507,6 +520,11 @@ static inline bool VANILLA_PHYSICS_Wrapper_init(VANILLA_PHYSICS_Wrapper* w, void
         w->getStats != NULL &&
         w->getStepIndex != NULL &&
         w->getAlpha != NULL &&
+        w->setManualStep != NULL &&
+        w->getManualStep != NULL &&
+        w->step != NULL &&
+        w->setAlpha != NULL &&
+        w->getStateHash != NULL &&
         w->setStepTime != NULL &&
         w->setMaxSubsteps != NULL &&
         w->setBodyLimit != NULL &&

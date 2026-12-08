@@ -1,0 +1,13 @@
+# GLFW 3.4 — modified copy for VANILLA WINDOW
+
+Source: https://github.com/glfw/glfw/releases/download/3.4/glfw-3.4.zip
+(sha256 b5ec004b2712fd08e8861dc271428f048775200a2df719ccf575143ba749a3e9). License: zlib/libpng (LICENSE.md, unchanged).
+docs/, examples/ and tests/ are left out.
+
+This is an ALTERED version of GLFW, not the original:
+- src/x11_window.c (_glfwCreateWindowX11): with GLFW_TRANSPARENT_FRAMEBUFFER and GLFW_NO_API (Vulkan) the window
+  gets a 32-bit ARGB TrueColor visual when the X server has one. Upstream only picks such a visual for GLX / EGL
+  windows, so Vulkan windows could never be transparent on X11. Used for rounded window corners
+  (VANILLA_setWindowCornerRadius).
+
+Built as a static library by ../../compile.sh (into ../../glfw-build/, kept between builds).

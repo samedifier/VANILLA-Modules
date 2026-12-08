@@ -24,6 +24,7 @@
 #include "standardcomponent_utils.h"
 
 #include <stdio.h>
+#include <time.h>
 
 uint32_t ANYCOREBuildID = 0;
 ANYCORE_Stream* stream  = NULL;
@@ -50,6 +51,9 @@ static bool didMaximizeSet = false;
 static bool windowMaximized = false;         /* our own maximized state (see the loop) */
 static int  restoreX, restoreY, restoreWidth, restoreHeight;   /* the window before maximizing */
 extern bool windowDecorated;                 /* vanilla_window_glfw.c */
+
+uint32_t VANILLA_publishedFramebufferWidth = 0, VANILLA_publishedFramebufferHeight = 0;   /* glfw.c getFramebufferSize */
+bool VANILLA_framebufferPublished = false;
 
 unsigned int cursorPositionX = 0;
 unsigned int cursorPositionY = 0;
@@ -177,8 +181,21 @@ VANILLA_EXPORT void start(uint32_t buildid) {
     if (VANILLA_VK_init())       { return; }
     if (VANILLA_ThreadingInit()) { return; }
 
-    printf("[VANILLA WINDOW] initalized without an error\n");
     didstart = true;
+}
+
+/* Waits (at most ~20 ms) until the window manager has given the window the requested size: Vulkan's currentExtent
+   is read from the X server, so it changes as soon as the resize is applied. Returns at once on surfaces without a
+   fixed extent (Wayland) or when the size never comes (refused / clamped by the window manager). */
+static void waitForWindowExtent(int width, int height) {
+    for (int i = 0; i < 40; i++) {
+        VkSurfaceCapabilitiesKHR caps;
+        if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vulkan.physicalDevice, vulkan.surface, &caps) != VK_SUCCESS) { return; }
+        if (caps.currentExtent.width == UINT32_MAX) { return; }
+        if ((int)caps.currentExtent.width == width && (int)caps.currentExtent.height == height) { return; }
+        struct timespec pause = { 0, 500000 };   /* 0.5 ms */
+        nanosleep(&pause, NULL);
+    }
 }
 
 static bool onceinloop = false;
@@ -192,6 +209,14 @@ VANILLA_EXPORT void loop() {
         if (enablePostProcessing) {
             VANILLA_CreatePostProcessingDescriptor();
         }
+    }
+
+    /* The previous frame must be finished on the GPU before the analyzer runs: it writes transforms, alive flags,
+       model lookups and vertices straight into memory that frame's commands read (one frame in flight). Without
+       this wait, entities rebuilt in one frame (VAML texts on resize) were drawn with half-written matrices:
+       mirrored / stretched glyphs. drawFrame's own wait then returns at once. */
+    if (vulkan.inFlightFence != VK_NULL_HANDLE) {
+        vkWaitForFences(vulkan.device, 1, &vulkan.inFlightFence, VK_TRUE, UINT64_MAX);
     }
 
     VANILLA_analyzeStream();
@@ -237,98 +262,7 @@ VANILLA_EXPORT void loop() {
         didWindowFullscreenSet = false;   /* the framebuffer size check below recreates the swapchain */
     }
 
-    /* Minimize = the window manager's iconify. Maximize is done here: a non-resizable window (the editor draws its own
-     * borders) has min size = max size on X11, so the window manager refuses _NET_WM_STATE_MAXIMIZED. The window takes
-     * the work area (panels excluded) of the monitor its centre is on; restoring puts the old position / size back.
-     * The framebuffer size check below recreates the swapchain. */
-    if (didMinimizeSet) { glfwIconifyWindow(g_glfw.window); didMinimizeSet = false; }
-    if (didMaximizeSet) {
-        didMaximizeSet = false;
-        if (windowMaximizeRequest && !windowMaximized) {
-            int x = 0, y = 0, w = 0, h = 0;
-            glfwGetWindowPos(g_glfw.window, &x, &y);
-            glfwGetWindowSize(g_glfw.window, &w, &h);
-            int monitorCount = 0;
-            GLFWmonitor** monitors = glfwGetMonitors(&monitorCount);
-            GLFWmonitor* chosen = glfwGetPrimaryMonitor();
-            for (int m = 0; m < monitorCount; m++) {   /* the monitor under the window's centre */
-                int mx = 0, my = 0;
-                glfwGetMonitorPos(monitors[m], &mx, &my);
-                const GLFWvidmode* mode = glfwGetVideoMode(monitors[m]);
-                if (mode != NULL && x + w / 2 >= mx && x + w / 2 < mx + mode->width && y + h / 2 >= my && y + h / 2 < my + mode->height) { chosen = monitors[m]; break; }
-            }
-            int ax = 0, ay = 0, aw = 0, ah = 0;
-            if (chosen != NULL) { glfwGetMonitorWorkarea(chosen, &ax, &ay, &aw, &ah); }
-            if (aw > 0 && ah > 0) {
-                restoreX = x; restoreY = y; restoreWidth = w; restoreHeight = h;
-                glfwSetWindowPos(g_glfw.window, ax, ay);
-                glfwSetWindowSize(g_glfw.window, aw, ah);
-                windowPositionX = (unsigned int)ax; windowPositionY = (unsigned int)ay;
-                windowWidth = (unsigned int)aw;     windowHeight = (unsigned int)ah;
-                windowMaximized = true;
-            }
-        }
-        else if (!windowMaximizeRequest && windowMaximized && restoreWidth > 0 && restoreHeight > 0) {
-            glfwSetWindowPos(g_glfw.window, restoreX, restoreY);
-            glfwSetWindowSize(g_glfw.window, restoreWidth, restoreHeight);
-            windowPositionX = (unsigned int)(restoreX > 0 ? restoreX : 0); windowPositionY = (unsigned int)(restoreY > 0 ? restoreY : 0);
-            windowWidth = (unsigned int)restoreWidth; windowHeight = (unsigned int)restoreHeight;
-            windowMaximized = false;
-        }
-    }
 
-    if (didWindowDecoratedSet) {
-        glfwSetWindowAttrib(g_glfw.window, GLFW_DECORATED, windowDecorated ? GLFW_TRUE : GLFW_FALSE);
-        glfwSetWindowAttrib(g_glfw.window, GLFW_RESIZABLE, windowDecorated ? GLFW_TRUE : GLFW_FALSE);
-        didWindowDecoratedSet = false;
-    }
-
-    if (didWindowPositionSet) {
-        glfwSetWindowPos(g_glfw.window, windowPositionX, windowPositionY);
-        didWindowPositionSet = false;
-    }
-
-    if (didCursorPositionSet) {
-        glfwSetCursorPos(g_glfw.window, (double)cursorPositionX, (double)cursorPositionY);
-        didCursorPositionSet = false;
-    }
-
-    if (didWindowSizeSet) {
-        glfwSetWindowSize(g_glfw.window, windowWidth, windowHeight);
-        didWindowSizeSet = false;   /* the size check below picks up the change once the window has it */
-    }
-
-    /*
-     * The surface is the truth: Vulkan's currentExtent is the size the swapchain must have right now (the window
-     * manager applies resize requests whenever it does; acquire / present report OUT_OF_DATE / SUBOPTIMAL too).
-     * GLFW's framebuffer size can disagree with it during a resize, so it is only the fallback for surfaces whose
-     * size is chosen by the swapchain (currentExtent = 0xFFFFFFFF, e.g. Wayland).
-     * 0 x 0 = minimized: nothing is drawn until the window comes back.
-     */
-    int framebufferWidth = 0, framebufferHeight = 0;
-    VkSurfaceCapabilitiesKHR surfaceCapabilities;
-    if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vulkan.physicalDevice, vulkan.surface, &surfaceCapabilities) == VK_SUCCESS &&
-        surfaceCapabilities.currentExtent.width != UINT32_MAX) {
-        framebufferWidth  = (int)surfaceCapabilities.currentExtent.width;
-        framebufferHeight = (int)surfaceCapabilities.currentExtent.height;
-    } else {
-        glfwGetFramebufferSize(g_glfw.window, &framebufferWidth, &framebufferHeight);
-    }
-    const bool minimized = framebufferWidth <= 0 || framebufferHeight <= 0;
-
-    if (!minimized) {
-        const bool sizeChanged =
-            (uint32_t)framebufferWidth  != vulkan.swapchainExtent.width ||
-            (uint32_t)framebufferHeight != vulkan.swapchainExtent.height;
-
-        if (sizeChanged || didVSyncSet || VANILLA_VK_swapchainOutOfDate) {
-            const int recreateResult = VANILLA_VK_recreateSwapchain();
-            if (!recreateResult) {
-                didVSyncSet = false;
-            }
-        }
-    }
-    
     if (didCursowModeSet) {
         switch (cursorMode) {
             case VANILLA_CURSORMODE_NORMAL:
@@ -368,10 +302,125 @@ VANILLA_EXPORT void loop() {
     /* A new MSAA sample count rebuilds pipelines/targets here, between frames. */
     VANILLA_VK_applyAntiAliasingChanges();
 
-    if (!minimized) {
+    /* Draw FIRST, with the swapchain whose size the app was given for this frame (published at the end of our
+       previous turn): the UI it laid out matches the image exactly. Resizing the swapchain before drawing (old
+       order) drew a layout made for the old size into the new one: panels stretched / out of line on fast resizes. */
+    const bool publishedMinimized = VANILLA_framebufferPublished &&
+        (VANILLA_publishedFramebufferWidth == 0 || VANILLA_publishedFramebufferHeight == 0);
+    if (!publishedMinimized) {
         VANILLA_VK_drawFrame();
     }
     VANILLA_GLFW_pollEvents();
+
+    /* Window moves / resizes asked for by the app since our last turn: applied AFTER drawing (the frame just drawn
+       was laid out for the old size and position). A new size is then waited for, so the swapchain built below and
+       the size published to the app match the window the next frame is shown in. */
+    int requestedWidth = 0, requestedHeight = 0;
+    /* Minimize = the window manager's iconify. Maximize is done here: a non-resizable window (the editor draws its own
+     * borders) has min size = max size on X11, so the window manager refuses _NET_WM_STATE_MAXIMIZED. The window takes
+     * the work area (panels excluded) of the monitor its centre is on; restoring puts the old position / size back.
+     * The framebuffer size check below recreates the swapchain. */
+    if (didMinimizeSet) { glfwIconifyWindow(g_glfw.window); didMinimizeSet = false; }
+    if (didMaximizeSet) {
+        didMaximizeSet = false;
+        if (windowMaximizeRequest && !windowMaximized) {
+            int x = 0, y = 0, w = 0, h = 0;
+            glfwGetWindowPos(g_glfw.window, &x, &y);
+            glfwGetWindowSize(g_glfw.window, &w, &h);
+            int monitorCount = 0;
+            GLFWmonitor** monitors = glfwGetMonitors(&monitorCount);
+            GLFWmonitor* chosen = glfwGetPrimaryMonitor();
+            for (int m = 0; m < monitorCount; m++) {   /* the monitor under the window's centre */
+                int mx = 0, my = 0;
+                glfwGetMonitorPos(monitors[m], &mx, &my);
+                const GLFWvidmode* mode = glfwGetVideoMode(monitors[m]);
+                if (mode != NULL && x + w / 2 >= mx && x + w / 2 < mx + mode->width && y + h / 2 >= my && y + h / 2 < my + mode->height) { chosen = monitors[m]; break; }
+            }
+            int ax = 0, ay = 0, aw = 0, ah = 0;
+            if (chosen != NULL) { glfwGetMonitorWorkarea(chosen, &ax, &ay, &aw, &ah); }
+            if (aw > 0 && ah > 0) {
+                restoreX = x; restoreY = y; restoreWidth = w; restoreHeight = h;
+                glfwSetWindowPos(g_glfw.window, ax, ay);
+                glfwSetWindowSize(g_glfw.window, aw, ah);
+                requestedWidth = aw; requestedHeight = ah;
+                windowPositionX = (unsigned int)ax; windowPositionY = (unsigned int)ay;
+                windowWidth = (unsigned int)aw;     windowHeight = (unsigned int)ah;
+                windowMaximized = true;
+            }
+        }
+        else if (!windowMaximizeRequest && windowMaximized && restoreWidth > 0 && restoreHeight > 0) {
+            glfwSetWindowPos(g_glfw.window, restoreX, restoreY);
+            glfwSetWindowSize(g_glfw.window, restoreWidth, restoreHeight);
+            requestedWidth = restoreWidth; requestedHeight = restoreHeight;
+            windowPositionX = (unsigned int)(restoreX > 0 ? restoreX : 0); windowPositionY = (unsigned int)(restoreY > 0 ? restoreY : 0);
+            windowWidth = (unsigned int)restoreWidth; windowHeight = (unsigned int)restoreHeight;
+            windowMaximized = false;
+        }
+    }
+
+    if (didWindowDecoratedSet) {
+        glfwSetWindowAttrib(g_glfw.window, GLFW_DECORATED, windowDecorated ? GLFW_TRUE : GLFW_FALSE);
+        glfwSetWindowAttrib(g_glfw.window, GLFW_RESIZABLE, windowDecorated ? GLFW_TRUE : GLFW_FALSE);
+        didWindowDecoratedSet = false;
+    }
+
+    if (didWindowPositionSet) {
+        glfwSetWindowPos(g_glfw.window, windowPositionX, windowPositionY);
+        didWindowPositionSet = false;
+    }
+
+    if (didCursorPositionSet) {
+        glfwSetCursorPos(g_glfw.window, (double)cursorPositionX, (double)cursorPositionY);
+        didCursorPositionSet = false;
+    }
+
+    if (didWindowSizeSet) {
+        glfwSetWindowSize(g_glfw.window, windowWidth, windowHeight);
+        requestedWidth = (int)windowWidth; requestedHeight = (int)windowHeight;
+        didWindowSizeSet = false;   /* the size check below picks up the change once the window has it */
+    }
+    if (requestedWidth > 0 && requestedHeight > 0) { waitForWindowExtent(requestedWidth, requestedHeight); }
+
+    /* Then the window's current size decides the swapchain for the NEXT frame, and that size is published to the
+       app. Until our next turn the swapchain stays as it is, so app layout and drawn image never disagree; if the
+       window changed meanwhile, the next frame is simply one size behind (acquire: SUBOPTIMAL / OUT_OF_DATE). */
+    /*
+     * The surface is the truth: Vulkan's currentExtent is the size the swapchain must have right now (the window
+     * manager applies resize requests whenever it does; acquire / present report OUT_OF_DATE / SUBOPTIMAL too).
+     * GLFW's framebuffer size can disagree with it during a resize, so it is only the fallback for surfaces whose
+     * size is chosen by the swapchain (currentExtent = 0xFFFFFFFF, e.g. Wayland).
+     * 0 x 0 = minimized: nothing is drawn until the window comes back.
+     */
+    int framebufferWidth = 0, framebufferHeight = 0;
+    VkSurfaceCapabilitiesKHR surfaceCapabilities;
+    if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vulkan.physicalDevice, vulkan.surface, &surfaceCapabilities) == VK_SUCCESS &&
+        surfaceCapabilities.currentExtent.width != UINT32_MAX) {
+        framebufferWidth  = (int)surfaceCapabilities.currentExtent.width;
+        framebufferHeight = (int)surfaceCapabilities.currentExtent.height;
+    } else {
+        glfwGetFramebufferSize(g_glfw.window, &framebufferWidth, &framebufferHeight);
+    }
+    const bool minimized = framebufferWidth <= 0 || framebufferHeight <= 0;
+
+    if (!minimized) {
+        const bool sizeChanged =
+            (uint32_t)framebufferWidth  != vulkan.swapchainExtent.width ||
+            (uint32_t)framebufferHeight != vulkan.swapchainExtent.height;
+
+        if (sizeChanged || didVSyncSet || VANILLA_VK_swapchainOutOfDate) {
+            const int recreateResult = VANILLA_VK_recreateSwapchain();
+            if (!recreateResult) {
+                didVSyncSet = false;
+            }
+        }
+    }
+    
+    /* The size the app sees until our next turn (VANILLA_getFramebufferSize): decided here, in the module's turn,
+       from the swapchain just (re)built, so one app frame never mixes two sizes while the window is resized. */
+    if (minimized) { VANILLA_publishedFramebufferWidth = 0; VANILLA_publishedFramebufferHeight = 0; }
+    else           { VANILLA_publishedFramebufferWidth = vulkan.swapchainExtent.width; VANILLA_publishedFramebufferHeight = vulkan.swapchainExtent.height; }
+    VANILLA_framebufferPublished = true;
+
 
     onceinloop = true;
 }
@@ -416,6 +465,8 @@ VANILLA_EXPORT void clean() {
 
     VANILLA_VK_destroyMsaaTargets();
     VANILLA_VK_destroyHdr();
+    VANILLA_VK_destroyCorners();
+    VANILLA_VK_destroyFreeze();
     VANILLA_VK_destroyPipeline();
     VANILLA_VK_destroyPipelineLayout();
 
@@ -494,6 +545,51 @@ VANILLA_EXPORT void VANILLA_setWindowFullscreen(bool fullscreen) {
 
 VANILLA_EXPORT bool VANILLA_isWindowFullscreen(void) {
     return windowFullscreen;
+}
+
+/* Rounded corners (vanilla_window_vulkan_corners.c). A radius > 0 set before start makes the window transparent;
+ * after start only the radius changes (a window created opaque stays square). */
+static float windowCornerRadius = 0.0f;
+static bool  windowTransparent = false;
+
+VANILLA_EXPORT void VANILLA_setWindowCornerRadius(float pixels) {
+    windowCornerRadius = pixels > 0.0f ? pixels : 0.0f;
+    if (!didstart) { windowTransparent = windowCornerRadius > 0.0f; }
+}
+
+bool VANILLA_windowTransparent(void) { return windowTransparent; }
+
+/* vanilla_window_glfw.c after creating the window: did the window system really give alpha? (GLFW 3.4 on X11 gives a
+ * 32-bit visual only to GL / EGL windows, never to Vulkan ones.) No alpha = corners stay square, no extra pass. */
+void VANILLA_windowTransparencyResult(bool transparent) {
+    if (windowTransparent && !transparent) {
+        printf("[VANILLA] rounded corners: no alpha channel (fullscreen start or no 32-bit visual), corners stay square\n");
+        windowTransparent = false;
+    }
+}
+
+/* Window border drawn by the module along the (rounded) edge; colour like a material baseColor (written as is).
+ * Only on transparent windows (same pass as the corners); hidden when maximized / fullscreen. */
+static float windowBorderWidth = 0.0f;
+static float windowBorderColor[3] = { 0.0f, 0.0f, 0.0f };
+
+VANILLA_EXPORT void VANILLA_setWindowBorder(float pixels, float r, float g, float b) {
+    windowBorderWidth = pixels > 0.0f ? pixels : 0.0f;
+    windowBorderColor[0] = r; windowBorderColor[1] = g; windowBorderColor[2] = b;
+}
+
+/* true when the module draws the window border (the app hides its own then). */
+VANILLA_EXPORT bool VANILLA_isWindowBorderDrawn(void) {
+    return windowTransparent && windowBorderWidth > 0.0f;
+}
+
+float VANILLA_windowBorderNow(float rgb[3]) {
+    rgb[0] = windowBorderColor[0]; rgb[1] = windowBorderColor[1]; rgb[2] = windowBorderColor[2];
+    return (windowMaximized || windowFullscreen) ? 0.0f : windowBorderWidth;
+}
+
+float VANILLA_windowCornerRadiusNow(void) {
+    return (windowMaximized || windowFullscreen) ? 0.0f : windowCornerRadius;
 }
 
 /* Minimize (iconify) the window; applied by the next loop. */

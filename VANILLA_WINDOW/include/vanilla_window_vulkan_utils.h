@@ -260,6 +260,20 @@ void VANILLA_VK_clearShadowPasses(void);
 
 int  VANILLA_VK_initHdr(void);
 void VANILLA_VK_destroyHdr(void);
+
+/* Rounded window corners (vanilla_window_vulkan_corners.c; radius / transparency state in main.c). */
+void VANILLA_VK_recordCorners(VkCommandBuffer commandBuffer, VkImageView swapchainView);
+void VANILLA_VK_destroyCorners(void);
+
+/* material.c: the app writes material data / entity material slots into CPU copies while the GPU may still draw the
+ * previous frame; recordCommandBuffer flushes the changed ranges into the mapped GPU memory (fence already waited). */
+void VANILLA_VK_markMaterialSlotsDirty(uint32_t first, uint32_t count);
+void VANILLA_VK_flushMaterialShadows(void);
+void VANILLA_VK_recordFreeze(VkCommandBuffer commandBuffer, uint32_t imageIndex);   /* freeze.c */
+void VANILLA_VK_destroyFreeze(void);
+bool VANILLA_windowTransparent(void);
+bool VANILLA_isWindowFullscreen(void);
+float VANILLA_windowCornerRadiusNow(void);
 bool VANILLA_VK_isHdrPipeline(uint16_t pipeline);
 VkFormat VANILLA_VK_pipelineColorFormat(uint16_t pipeline);
 int32_t VANILLA_VK_firstHdrPipeline(void);

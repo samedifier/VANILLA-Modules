@@ -1043,6 +1043,14 @@ int VANILLA_VK_recordCommandBuffer(uint32_t imageIndex, uint32_t activeEntityCou
         }
     }
 
+    /* Frozen window content (snapshot + one colour around it), then rounded corners + alpha 1 inside. */
+    VANILLA_VK_recordFreeze(commandBuffer, imageIndex);
+    VANILLA_VK_recordCorners(commandBuffer, vulkan.imageViews[imageIndex]);
+
+    /* CPU copies of materials / entity material slots -> mapped GPU memory. Host writes before vkQueueSubmit are
+       visible to the whole submission, and the previous frame's fence was waited: the GPU reads nothing old here. */
+    VANILLA_VK_flushMaterialShadows();
+
     /* Swapchain image: color attachment -> present. */
     VANILLA_VK_swapchainBarrier(commandBuffer, vulkan.images[imageIndex], false);
 

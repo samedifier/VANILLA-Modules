@@ -35,7 +35,6 @@ VANILLA_EXPORT void start(uint32_t buildid) {
         return;
     }
 
-    printf("[VANILLA ANIMATION] initalized without an error\n");
     didstart = true;
 }
 
