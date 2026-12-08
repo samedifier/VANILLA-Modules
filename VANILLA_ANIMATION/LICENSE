@@ -1,3 +1,32 @@
+                     VANILLA LINKING EXCEPTION
+
+ This module is free software, licensed under the GNU General Public
+ License version 2 (the full text follows below), with the following
+ exception:
+
+ In addition to the permissions in the GNU General Public License, the
+ authors give you unlimited permission to link the compiled version of
+ this module into combinations with other programs, and to distribute
+ those combinations without any restriction coming from the use of this
+ module. (The General Public License restrictions do apply in other
+ respects; for example, they cover modification of the module, and
+ distribution of the module when not linked into a combined program.)
+
+ For this exception, "linking" includes loading the compiled module at
+ run time (for example with dlopen()), calling it through its wrapper
+ header, and including its public headers in your program. Your program
+ (game, application, editor extension) may therefore keep its own license
+ and stay closed source.
+
+ If you modify this module, you may extend this exception to your version
+ of the module, but you are not obliged to do so. If you do not wish to
+ do so, delete this exception statement from your version.
+
+ Third-party code bundled with this module keeps its own license (see the
+ files under external/ and the notices in the bundled headers).
+
+------------------------------------------------------------------------
+
                     GNU GENERAL PUBLIC LICENSE
                        Version 2, June 1991
 
