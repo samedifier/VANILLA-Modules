@@ -9,7 +9,14 @@ v1.0.0
 
 ## Platform
 
-VANILLA AUDIO is currently developed for Linux.
+VANILLA AUDIO runs on Linux and Windows (x64).
+
+- Linux: `./compile.sh` -> `build/vanilla_audio.so`
+- Windows: `./compile.sh windows` -> `build/vanilla_audio.dll`, cross-compiled on Linux with mingw-w64
+  (`x86_64-w64-mingw32-gcc`, CMake for the bundled libraries). The DLL needs only system DLLs.
+
+Output: PulseAudio / PipeWire, ALSA or JACK on Linux, WASAPI on Windows. The Windows build links the bundled libopus
+1.5.2 (`external/opus`, BSD-3-Clause, see `external/opus/VANILLA_CHANGES.md`) statically.
 
 ## License
 

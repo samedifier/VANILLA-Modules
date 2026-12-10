@@ -30,7 +30,19 @@
 
 #include "stdint.h"
 #include "stdbool.h"
-#include "pthread.h"
+
+/* Thread types of the platform. Windows: same size and layout as HANDLE / SRWLOCK / CONDITION_VARIABLE, so this
+   header does not need windows.h (anycore_platform.h casts them). Everything else: pthread. */
+#if defined(_WIN32)
+    typedef void*                 ANYCORE_Thread;
+    typedef struct { void* ptr; } ANYCORE_Mutex;
+    typedef struct { void* ptr; } ANYCORE_Cond;
+#else
+    #include "pthread.h"
+    typedef pthread_t             ANYCORE_Thread;
+    typedef pthread_mutex_t       ANYCORE_Mutex;
+    typedef pthread_cond_t        ANYCORE_Cond;
+#endif
 
 typedef uint32_t ID;
 typedef uint16_t ID16;
@@ -185,19 +197,20 @@ typedef struct {
     void* libHandle;
     ModuleType type;
     bool running;
-    pthread_t thread;
+    ANYCORE_Thread thread;
 
     void (*start)        (uint32_t);
     void (*loop)         (void);
     void (*injectStream) (ANYCORE_Stream*);
     void (*clean)        (void);
 
-    pthread_mutex_t runMutex;
-    pthread_cond_t  runCond;
+    ANYCORE_Mutex   runMutex;
+    ANYCORE_Cond    runCond;
     bool            readyToWork;
+    uint8_t         command;      /* ANYCORE_MODULE_COMMAND_*: what the module's thread runs when readyToWork */
 
-    pthread_mutex_t doneMutex;
-    pthread_cond_t  doneCond;
+    ANYCORE_Mutex   doneMutex;
+    ANYCORE_Cond    doneCond;
     bool            isDone;
 
     double          interval;

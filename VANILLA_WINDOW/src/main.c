@@ -25,8 +25,8 @@
 
 #include "standardcomponent_utils.h"
 
+#include "vanilla_platform.h"
 #include <stdio.h>
-#include <time.h>
 
 uint32_t ANYCOREBuildID = 0;
 ANYCORE_Stream* stream  = NULL;
@@ -47,6 +47,9 @@ static bool didWindowDecoratedSet = false;   /* VANILLA_setWindowDecorated after
 static bool windowFullscreen = false;        /* VANILLA_setWindowFullscreen */
 static bool didWindowFullscreenSet = false;
 static int  windowedX, windowedY, windowedWidth, windowedHeight;   /* restored when fullscreen ends */
+#if defined(_WIN32)
+static bool windowCornersChanged = false;   /* Windows: apply the DWM corner / border settings in the next loop */
+#endif
 static bool didMinimizeSet = false;          /* VANILLA_minimizeWindow */
 static bool windowMaximizeRequest = false;   /* VANILLA_setWindowMaximized */
 static bool didMaximizeSet = false;
@@ -195,8 +198,7 @@ static void waitForWindowExtent(int width, int height) {
         if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vulkan.physicalDevice, vulkan.surface, &caps) != VK_SUCCESS) { return; }
         if (caps.currentExtent.width == UINT32_MAX) { return; }
         if ((int)caps.currentExtent.width == width && (int)caps.currentExtent.height == height) { return; }
-        struct timespec pause = { 0, 500000 };   /* 0.5 ms */
-        nanosleep(&pause, NULL);
+        VANILLA_sleepNs(500000ULL);   /* 0.5 ms */
     }
 }
 
@@ -332,6 +334,9 @@ VANILLA_EXPORT void loop() {
      * the work area (panels excluded) of the monitor its centre is on; restoring puts the old position / size back.
      * The framebuffer size check below recreates the swapchain. */
     if (didMinimizeSet) { glfwIconifyWindow(g_glfw.window); didMinimizeSet = false; }
+#if defined(_WIN32)
+    if (windowCornersChanged) { windowCornersChanged = false; VANILLA_GLFW_applyWin32Corners(); }
+#endif
     if (didMaximizeSet) {
         didMaximizeSet = false;
         if (windowMaximizeRequest && !windowMaximized) {
@@ -570,10 +575,18 @@ VANILLA_EXPORT bool VANILLA_isWindowFullscreen(void) {
 static float windowCornerRadius = 0.0f;
 static bool  windowTransparent = false;
 
+/* Windows: the window stays opaque; DWM rounds its corners (Windows 11, vanilla_window_glfw.c), the radius only
+   says on / off there. */
 VANILLA_EXPORT void VANILLA_setWindowCornerRadius(float pixels) {
     windowCornerRadius = pixels > 0.0f ? pixels : 0.0f;
+#if defined(_WIN32)
+    windowCornersChanged = true;
+#else
     if (!didstart) { windowTransparent = windowCornerRadius > 0.0f; }
+#endif
 }
+
+float VANILLA_windowCornerRadiusWanted(void) { return windowCornerRadius; }
 
 bool VANILLA_windowTransparent(void) { return windowTransparent; }
 
@@ -594,6 +607,15 @@ static float windowBorderColor[3] = { 0.0f, 0.0f, 0.0f };
 VANILLA_EXPORT void VANILLA_setWindowBorder(float pixels, float r, float g, float b) {
     windowBorderWidth = pixels > 0.0f ? pixels : 0.0f;
     windowBorderColor[0] = r; windowBorderColor[1] = g; windowBorderColor[2] = b;
+#if defined(_WIN32)
+    windowCornersChanged = true;
+#endif
+}
+
+/* Windows: DWM border wish (width 0 = none). */
+float VANILLA_windowBorderWanted(float rgb[3]) {
+    rgb[0] = windowBorderColor[0]; rgb[1] = windowBorderColor[1]; rgb[2] = windowBorderColor[2];
+    return windowBorderWidth;
 }
 
 /* true when the module draws the window border (the app hides its own then). */

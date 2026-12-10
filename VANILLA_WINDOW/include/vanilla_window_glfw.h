@@ -23,6 +23,10 @@
 #include <stdbool.h>
 #include <GLFW/glfw3.h>
 
+#if defined(_WIN32)
+void VANILLA_GLFW_applyWin32Corners(void);   /* DWM corners + border (Windows 11) */
+#endif
+
 typedef struct{
     GLFWwindow* window;
 } VANILLA_GLFW_State;

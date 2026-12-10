@@ -21,6 +21,7 @@
 #include "configuration.h"
 #include "primitives.h"
 #include "standardcomponent.h"
+#include "vanilla_platform.h"
 
 #include <vulkan/vulkan.h>
 
@@ -881,7 +882,7 @@ extern uint32_t eventFunctionLimit;
 extern double scrollOffsetX;
 extern double scrollOffsetY;
 
-extern pthread_t* VANILLA_workers;
+extern VANILLA_Thread* VANILLA_workers;
 extern uint16_t* VANILLA_workerIndices;
 extern uint16_t VANILLA_workerCount;
 

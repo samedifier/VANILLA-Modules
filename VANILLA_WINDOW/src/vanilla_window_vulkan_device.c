@@ -15,6 +15,7 @@
  * See the LICENSE file for the full license text.
  */
 
+#include <stdio.h>
 #include "vanilla_window_vulkan_utils.h"
 #include <string.h>
 
@@ -207,6 +208,10 @@ int VANILLA_VK_pickPhysicalDevice(void) {
         &properties
     );
 
+    printf("[VANILLA] GPU: %s (%s, Vulkan %u.%u)\n", properties.deviceName,
+           properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? "discrete" :
+           properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? "integrated" : "other",
+           VK_API_VERSION_MAJOR(properties.apiVersion), VK_API_VERSION_MINOR(properties.apiVersion));
     vulkan.maxSamplerAnisotropy = (uint32_t)properties.limits.maxSamplerAnisotropy;
 
     /* Without the feature, anisotropic filtering must stay off (samplers check > 1). */

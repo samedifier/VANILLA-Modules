@@ -17,8 +17,8 @@
 
 #include "main.h"
 #include "vanilla_audio.h"
+#include "vanilla_platform.h"
 #include <stdio.h>
-#include <time.h>
 
 uint32_t ANYCOREBuildID = 0;
 ANYCORE_Stream* stream  = NULL;
@@ -27,8 +27,7 @@ _Atomic int  moduleState = VANILLA_AUDIO_STATE_STOPPED;
 _Atomic bool inLoop      = false;
 
 static void idleSleep(void) {
-    struct timespec ts = { 0, 1000000 }; /* 1 ms */
-    nanosleep(&ts, NULL);
+    VANILLA_sleepNs(1000000ULL); /* 1 ms */
 }
 
 VANILLA_EXPORT void injectStream(ANYCORE_Stream* s) {

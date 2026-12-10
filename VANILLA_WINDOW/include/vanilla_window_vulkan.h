@@ -22,10 +22,12 @@
 #include "primitives.h"
 #include "main.h"
 
-#include <X11/Xlib.h>
 #include <vulkan/vulkan.h>
-#include <vulkan/vulkan_xlib.h>
-#include <vulkan/vulkan_wayland.h>
+#if !defined(_WIN32)
+    #include <X11/Xlib.h>
+    #include <vulkan/vulkan_xlib.h>
+    #include <vulkan/vulkan_wayland.h>
+#endif
 
 typedef struct {
     VkInstance instance;

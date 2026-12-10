@@ -23,11 +23,10 @@
 #include "phys_contact.h"
 #include "phys_jobs.h"
 #include "phys_solve.h"
+#include "vanilla_platform.h"
 
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
-#include <unistd.h>
 
 double   stepTime    = VANILLA_PHYSICS_STEP_DEFAULT;
 uint32_t maxSubsteps = VANILLA_PHYSICS_SUBSTEPS_DEFAULT;
@@ -203,9 +202,7 @@ static void releaseAll(void) {
 }
 
 static double nowMs(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
+    return (double)VANILLA_nowNs() / 1e6;
 }
 
 /* ---------------------------------------------------------------- helpers */
@@ -1150,9 +1147,9 @@ static bool layoutBundles(void) {
     if (bytes > bundleBytes) {
         size_t cap = bundleBytes ? bundleBytes : (size_t)64 * 1024;
         while (cap < bytes) { cap *= 2; }
-        void* b = aligned_alloc(64, cap);
+        void* b = VANILLA_alignedAlloc(64, cap);
         if (!b) { return false; }
-        free(bundles);
+        VANILLA_alignedFree(bundles);
         bundles = b;
         bundleBytes = cap;
     }
@@ -1716,8 +1713,8 @@ int VANILLA_PHYSICS_init(void) {
     solverCount = 0;
     uint32_t threads = threadCount;
     if (threads == 0) {   /* auto: half the logical CPUs (the game's other modules run alongside), at most 8 */
-        const long cpus = sysconf(_SC_NPROCESSORS_ONLN);
-        threads = cpus > 1 ? (uint32_t)(cpus / 2) : 1;
+        const uint32_t cpus = VANILLA_cpuCount();
+        threads = cpus > 1 ? cpus / 2 : 1;
         if (threads > 8) { threads = 8; }
     }
     jobsStart(threads);
@@ -1759,7 +1756,7 @@ void VANILLA_PHYSICS_clean(void) {
     free(colorOf); colorOf = NULL; colorOfCapacity = 0;
     free(colorBodies); colorBodies = NULL; colorBodiesCapacity = 0;
     free(transformBlocks); transformBlocks = NULL; transformBlockCapacity = 0;
-    free(bundles); bundles = NULL; bundleBytes = 0;
+    VANILLA_alignedFree(bundles); bundles = NULL; bundleBytes = 0;
     free(slotManifold); slotManifold = NULL; slotCapacity = 0;
     free(solverBlocks); solverBlocks = NULL; solverBlockCapacity = 0;
     bvhReleaseScratch();

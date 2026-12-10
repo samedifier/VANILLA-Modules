@@ -25,12 +25,30 @@
 #define GET_DIMENSION(id) ((id >> 8)  & 0XFF)
 #define GET_VERSION(id)   (id & 0XFF)
 
-#define VANILLA_EXPORT __attribute__((visibility("default")))
+#if defined(_WIN32)
+    /* Windows: zero-filled pages straight from the OS, like anonymous mmap. Failure = NULL. */
+    #define VANILLA_EXPORT __declspec(dllexport)
 
-#include <sys/mman.h>
-#define VANILLA_mmap(size) mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0)
-#define VANILLA_munmap(ptr, size) munmap(ptr, size)
-#define VANILLA_MAP_FAILED MAP_FAILED
+    #ifndef WIN32_LEAN_AND_MEAN
+        #define WIN32_LEAN_AND_MEAN
+    #endif
+    #ifndef NOMINMAX
+        #define NOMINMAX
+    #endif
+    #include <windows.h>
+    #undef near   /* legacy empty macros of windows.h; the code uses these words as names */
+    #undef far
+    #define VANILLA_mmap(size) VirtualAlloc(NULL, (size), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)
+    #define VANILLA_munmap(ptr, size) ((void)(size), VirtualFree((ptr), 0, MEM_RELEASE))
+    #define VANILLA_MAP_FAILED NULL
+#else
+    #define VANILLA_EXPORT __attribute__((visibility("default")))
+
+    #include <sys/mman.h>
+    #define VANILLA_mmap(size) mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0)
+    #define VANILLA_munmap(ptr, size) munmap(ptr, size)
+    #define VANILLA_MAP_FAILED MAP_FAILED
+#endif
 
 static inline float VANILLA_minf(float a, float b) {
     return (a < b) ? a : b;

@@ -21,7 +21,7 @@
 #include <math.h>
 #include <opus.h>
 #include <stdio.h>
-#include <time.h>
+#include "vanilla_platform.h"
 
 #include "hrtf_kemar.h"
 
@@ -533,9 +533,7 @@ VANILLA_EXPORT VANILLA_AUDIO_RESULT VANILLA_AUDIO_destroyEmitter(EmitterID emitt
 }
 
 static double nowSeconds(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+    return (double)VANILLA_nowNs() * 1e-9;
 }
 
 /* Velocity from the movement since the last update, smoothed. A jump faster than 200 m/s is a teleport (no doppler

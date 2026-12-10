@@ -22,12 +22,29 @@
 #include <stdint.h>
 #include <stdio.h>
 
-#include <dlfcn.h>
+#ifndef VANILLA_DLOPEN_RAW
+    #if defined(_WIN32)
+        #ifndef WIN32_LEAN_AND_MEAN
+            #define WIN32_LEAN_AND_MEAN
+        #endif
+        #include <windows.h>
+        #define VANILLA_DLOPEN_RAW(path)    ((void*)LoadLibraryA(path))
+        #define VANILLA_DLSYM_RAW(h, name)  ((void*)GetProcAddress((HMODULE)(h), (name)))
+        #define VANILLA_DLCLOSE_RAW(h)      FreeLibrary((HMODULE)(h))
+        #define VANILLA_LIBRARY_EXTENSION   ".dll"
+    #else
+        #include <dlfcn.h>
+        #define VANILLA_DLOPEN_RAW(path)    VANILLA_DLOPEN_RAW(path)
+        #define VANILLA_DLSYM_RAW(h, name)  dlsym((h), (name))
+        #define VANILLA_DLCLOSE_RAW(h)      dlclose(h)
+        #define VANILLA_LIBRARY_EXTENSION   ".so"
+    #endif
+#endif
 #ifndef __VANILLA_WRAPPER_REDEF
 #define __VANILLA_WRAPPER_REDEF
-    #define VANILLA_DLOPEN(path)          dlopen((path), RTLD_NOW)
-    #define VANILLA_DLSYM(h, name, field) *(void**)(&(field)) = dlsym((h), (name))
-    #define VANILLA_DLCLOSE(h)            dlclose(h)
+    #define VANILLA_DLOPEN(path)          VANILLA_DLOPEN_RAW(path)
+    #define VANILLA_DLSYM(h, name, field) *(void**)(&(field)) = VANILLA_DLSYM_RAW((h), (name))
+    #define VANILLA_DLCLOSE(h)            VANILLA_DLCLOSE_RAW(h)
 #endif
 
 typedef enum {

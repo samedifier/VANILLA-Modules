@@ -21,12 +21,26 @@
 #include "primitives.h"
 
 #include <stddef.h>
-#include <sys/mman.h>
 
-#define STANDARDCOMPONENT_mmap(size) mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0)
-#define STANDARDCOMPONENT_munmap(ptr, size) munmap(ptr, size)
-
-#define STANDARDCOMPONENT_MAP_FAILED MAP_FAILED
+#if defined(_WIN32)
+    #ifndef WIN32_LEAN_AND_MEAN
+        #define WIN32_LEAN_AND_MEAN
+    #endif
+    #ifndef NOMINMAX
+        #define NOMINMAX
+    #endif
+    #include <windows.h>
+    #undef near
+    #undef far
+    #define STANDARDCOMPONENT_mmap(size) VirtualAlloc(NULL, (size), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)
+    #define STANDARDCOMPONENT_munmap(ptr, size) ((void)(size), VirtualFree((ptr), 0, MEM_RELEASE))
+    #define STANDARDCOMPONENT_MAP_FAILED NULL
+#else
+    #include <sys/mman.h>
+    #define STANDARDCOMPONENT_mmap(size) mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0)
+    #define STANDARDCOMPONENT_munmap(ptr, size) munmap(ptr, size)
+    #define STANDARDCOMPONENT_MAP_FAILED MAP_FAILED
+#endif
 
 typedef enum {
     STANDARDCOMPONENT_SUCCESS = 0,

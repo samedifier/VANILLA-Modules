@@ -17,8 +17,8 @@
 /* Debris world SDF bake (vanilla_window_debris_sdf.h). */
 
 #include "vanilla_window_debris_sdf.h"
+#include "vanilla_platform.h"
 #include <math.h>
-#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -112,7 +112,7 @@ static bool voxelRange(float lo, float hi, float origin, float voxel, float band
     return true;
 }
 
-static void* bakeSlab(void* arg) {
+static VANILLA_THREAD_FN(bakeSlab) {
     BakeJob* j = arg;
     VANILLA_Sdf* s = j->sdf;
     const float h = s->voxel, B = s->band;
@@ -167,7 +167,7 @@ static void* bakeSlab(void* arg) {
             }
         }
     }
-    return NULL;
+    return VANILLA_THREAD_RETURN;
 }
 
 void VANILLA_sdfFree(VANILLA_Sdf* sdf) {
@@ -229,16 +229,16 @@ bool VANILLA_sdfBake(const float* triangles, uint32_t triangleCount, const VANIL
     if (threads > 64) { threads = 64; }
     if (threads > dims[2]) { threads = dims[2]; }
     BakeJob jobs[64];
-    pthread_t ids[64];
+    VANILLA_Thread ids[64];
     bool started[64] = { false };
     for (uint32_t t = 0; t < threads; t++) {
         jobs[t] = (BakeJob){ triangles, triangleCount, primitives, primitiveCount, out, distance,
                              (uint32_t)((uint64_t)dims[2] * t / threads), (uint32_t)((uint64_t)dims[2] * (t + 1) / threads) };
-        started[t] = t > 0 && pthread_create(&ids[t], NULL, bakeSlab, &jobs[t]) == 0;
+        started[t] = t > 0 && VANILLA_threadCreate(&ids[t], bakeSlab, &jobs[t]);
         if (t > 0 && !started[t]) { bakeSlab(&jobs[t]); }   /* no thread: done here */
     }
     bakeSlab(&jobs[0]);
-    for (uint32_t t = 1; t < threads; t++) { if (started[t]) { pthread_join(ids[t], NULL); } }
+    for (uint32_t t = 1; t < threads; t++) { if (started[t]) { VANILLA_threadJoin(ids[t]); } }
 
     const float scale = 32767.0f / out->band;
     for (size_t i = 0; i < count; i++) {

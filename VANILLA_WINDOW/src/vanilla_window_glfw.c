@@ -17,6 +17,12 @@
 
 #include "vanilla_window_glfw.h"
 
+#if defined(_WIN32)
+    #define GLFW_EXPOSE_NATIVE_WIN32
+    #include <GLFW/glfw3native.h>
+    #include <dwmapi.h>
+#endif
+
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
@@ -187,10 +193,40 @@ int VANILLA_GLFW_createWindow(unsigned int width, unsigned int height) {
     }
 
     if (startWidthFraction > 0.0f) { glfwSetWindowPos(g_glfw.window, (int)windowPositionX, (int)windowPositionY); }   /* before it is shown */
+#if defined(_WIN32)
+    VANILLA_GLFW_applyWin32Corners();
+#endif
     glfwSetCharCallback(g_glfw.window, VANILLA_GLFW_charCallback);
     glfwSetDropCallback(g_glfw.window, VANILLA_GLFW_dropCallback);
     return 0;
 }
+
+#if defined(_WIN32)
+float VANILLA_windowCornerRadiusWanted(void);   /* main.c */
+float VANILLA_windowBorderWanted(float rgb[3]);
+
+/* Windows 11: DWM rounds the window (VANILLA_setWindowCornerRadius > 0) and draws its 1 px border in the
+   VANILLA_setWindowBorder colour; maximized / fullscreen windows are square by themselves. Windows 10 ignores both
+   attributes (square corners, as before). */
+void VANILLA_GLFW_applyWin32Corners(void) {
+    if (g_glfw.window == NULL) { return; }
+    HWND hwnd = glfwGetWin32Window(g_glfw.window);
+    if (hwnd == NULL) { return; }
+
+    const DWORD corner = VANILLA_windowCornerRadiusWanted() > 0.0f ? 2 /* DWMWCP_ROUND */ : 1 /* DWMWCP_DONOTROUND */;
+    DwmSetWindowAttribute(hwnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &corner, sizeof(corner));
+
+    float rgb[3];
+    const float width = VANILLA_windowBorderWanted(rgb);
+    COLORREF color = 0xFFFFFFFEu;   /* DWMWA_COLOR_NONE */
+    if (width > 0.0f) {
+        BYTE c[3];
+        for (int i = 0; i < 3; i++) { const float v = rgb[i] < 0.0f ? 0.0f : (rgb[i] > 1.0f ? 1.0f : rgb[i]); c[i] = (BYTE)(v * 255.0f + 0.5f); }
+        color = RGB(c[0], c[1], c[2]);
+    }
+    DwmSetWindowAttribute(hwnd, 34 /* DWMWA_BORDER_COLOR */, &color, sizeof(color));
+}
+#endif
 
 void VANILLA_GLFW_shutdown(void) {
     clearDroppedFiles();

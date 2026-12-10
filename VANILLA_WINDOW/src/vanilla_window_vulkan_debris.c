@@ -42,7 +42,7 @@
 #include "vanilla_window_vulkan_utils.h"
 #include "vanilla_window_debris_spv.h"
 #include "vanilla_window_debris_sdf.h"
-#include <unistd.h>
+#include "vanilla_platform.h"
 #include <stdlib.h>
 #include <stdint.h>
 #include <stdbool.h>
@@ -758,10 +758,10 @@ VANILLA_EXPORT VANILLA_WINDOW_RESULT VANILLA_setDebrisWorld(const float* triangl
             memcpy(prims[i].size, primitives[i].size, sizeof(prims[i].size));
         }
     }
-    const long cores = sysconf(_SC_NPROCESSORS_ONLN);
+    const uint32_t cores = VANILLA_cpuCount();
     VANILLA_Sdf sdf;
     const bool baked = (triangleCount > 0 || primitiveCount > 0) &&
-                       VANILLA_sdfBake(triangles, triangleCount, prims, primitiveCount, VANILLA_DEBRIS_SDF_BYTES, cores > 0 ? (uint32_t)cores : 1u, &sdf);
+                       VANILLA_sdfBake(triangles, triangleCount, prims, primitiveCount, VANILLA_DEBRIS_SDF_BYTES, cores, &sdf);
     free(prims);
 
     /* The old grid may still be read by frames in flight: replace it with the GPU idle (a load-time call). */

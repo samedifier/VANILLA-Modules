@@ -16,8 +16,8 @@
  */
 
 #include "phys_jobs.h"
+#include "vanilla_platform.h"
 
-#include <pthread.h>
 #include <stdatomic.h>
 
 #if defined(__x86_64__) || defined(__i386__)
@@ -29,10 +29,10 @@
 
 #define SPIN_ROUNDS 20000   /* ~0.1-0.5 ms of spinning before a worker sleeps */
 
-static pthread_t       workers[JOBS_MAX_THREADS];
+static VANILLA_Thread  workers[JOBS_MAX_THREADS];
 static uint32_t        workerCount;          /* threads besides the caller */
-static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t  wake = PTHREAD_COND_INITIALIZER;
+static VANILLA_Mutex   lock = VANILLA_MUTEX_INITIALIZER;
+static VANILLA_Cond    wake = VANILLA_COND_INITIALIZER;
 static _Atomic uint32_t generation;          /* +1 per job */
 static _Atomic uint32_t sleepers;
 static _Atomic uint32_t busy;                /* workers still in the current job */
@@ -53,19 +53,19 @@ static void runBlocks(void) {
     }
 }
 
-static void* workerMain(void* arg) {
+static VANILLA_THREAD_FN(workerMain) {
     uint32_t seen = (uint32_t)(uintptr_t)arg;   /* the generation when it was made: the first job is never missed */
     for (;;) {
         uint32_t spins = 0;
         while (atomic_load(&generation) == seen && !atomic_load(&quit)) {
             if (++spins < SPIN_ROUNDS) { CPU_RELAX(); continue; }
-            pthread_mutex_lock(&lock);
+            VANILLA_mutexLock(&lock);
             atomic_fetch_add(&sleepers, 1);
-            while (atomic_load(&generation) == seen && !atomic_load(&quit)) { pthread_cond_wait(&wake, &lock); }
+            while (atomic_load(&generation) == seen && !atomic_load(&quit)) { VANILLA_condWait(&wake, &lock); }
             atomic_fetch_sub(&sleepers, 1);
-            pthread_mutex_unlock(&lock);
+            VANILLA_mutexUnlock(&lock);
         }
-        if (atomic_load(&quit)) { return NULL; }
+        if (atomic_load(&quit)) { return VANILLA_THREAD_RETURN; }
         seen = atomic_load(&generation);
         runBlocks();
         atomic_fetch_sub_explicit(&busy, 1, memory_order_release);
@@ -79,7 +79,7 @@ bool jobsStart(uint32_t threads) {
     atomic_store(&quit, false);
     for (uint32_t i = 0; i + 1 < threads; i++) {
         void* arg = (void*)(uintptr_t)atomic_load(&generation);
-        if (pthread_create(&workers[workerCount], NULL, workerMain, arg) != 0) { break; }   /* fewer workers still work */
+        if (!VANILLA_threadCreate(&workers[workerCount], workerMain, arg)) { break; }   /* fewer workers still work */
         workerCount++;
     }
     return true;
@@ -87,11 +87,11 @@ bool jobsStart(uint32_t threads) {
 
 void jobsStop(void) {
     if (workerCount == 0) { return; }
-    pthread_mutex_lock(&lock);
+    VANILLA_mutexLock(&lock);
     atomic_store(&quit, true);
-    pthread_cond_broadcast(&wake);
-    pthread_mutex_unlock(&lock);
-    for (uint32_t i = 0; i < workerCount; i++) { pthread_join(workers[i], NULL); }
+    VANILLA_condBroadcast(&wake);
+    VANILLA_mutexUnlock(&lock);
+    for (uint32_t i = 0; i < workerCount; i++) { VANILLA_threadJoin(workers[i]); }
     workerCount = 0;
 }
 
@@ -113,9 +113,9 @@ void jobsFor(uint32_t count, uint32_t grain, JobFn fn, void* ctx) {
     atomic_store(&busy, workerCount);
     atomic_fetch_add(&generation, 1);            /* publishes the job (seq_cst) */
     if (atomic_load(&sleepers) > 0) {
-        pthread_mutex_lock(&lock);
-        pthread_cond_broadcast(&wake);
-        pthread_mutex_unlock(&lock);
+        VANILLA_mutexLock(&lock);
+        VANILLA_condBroadcast(&wake);
+        VANILLA_mutexUnlock(&lock);
     }
     runBlocks();
     while (atomic_load_explicit(&busy, memory_order_acquire) != 0) { CPU_RELAX(); }

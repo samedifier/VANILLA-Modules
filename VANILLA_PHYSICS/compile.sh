@@ -6,9 +6,21 @@ CORE_SRC="src"
 
 EXTRA_INCLUDE="."
 
-CORE_OUT="build/vanilla_physics.so"
-
-CC=gcc
+# ./compile.sh          -> build/vanilla_physics.so  (Linux, gcc)
+# ./compile.sh windows  -> build/vanilla_physics.dll (Windows x64, cross-compiled with mingw-w64)
+if [ "$1" = "windows" ]; then
+    CC=${CC:-x86_64-w64-mingw32-gcc}
+    CORE_OUT="build/vanilla_physics.dll"
+    PIC=""
+    ARCH="x86_64"
+    LIBS="-lm -static-libgcc"
+else
+    CC=${CC:-gcc}
+    CORE_OUT="build/vanilla_physics.so"
+    PIC="-fPIC"
+    ARCH="$(uname -m)"
+    LIBS="-lm -lpthread"
+fi
 
 rm -rf build; mkdir build
 
@@ -18,14 +30,14 @@ rm -rf build; mkdir build
 # -mavx2 -mno-fma, run only when the CPU reports AVX2). The module picks one at start; results are the same.
 KERNEL_SRC="$CORE_SRC/phys_solve_w1.c"
 KERNEL_OBJ=""
-if [ "$(uname -m)" = "x86_64" ]; then
+if [ "$ARCH" = "x86_64" ]; then
     KERNEL_SRC="$KERNEL_SRC $CORE_SRC/phys_solve_w4.c"
-    $CC -c -fPIC $CORE_SRC/phys_solve_w8.c -I$CORE_INCLUDE -I$EXTRA_INCLUDE \
+    $CC -c $PIC $CORE_SRC/phys_solve_w8.c -I$CORE_INCLUDE -I$EXTRA_INCLUDE \
         -Wall -O3 -ffp-contract=off -fno-fast-math -fno-math-errno -mavx2 -mno-fma -o build/phys_solve_w8.o
     KERNEL_OBJ="build/phys_solve_w8.o"
 fi
 
-$CC -shared -fPIC \
+$CC -shared $PIC \
     $CORE_SRC/main.c \
     $CORE_SRC/vanilla_physics.c \
     $CORE_SRC/phys_shape.c \
@@ -39,6 +51,6 @@ $CC -shared -fPIC \
     -I$EXTRA_INCLUDE \
     -Wall -O3 -ffp-contract=off -fno-fast-math -fno-math-errno \
     -o $CORE_OUT \
-    -lm -lpthread
+    $LIBS
 
 echo "done"

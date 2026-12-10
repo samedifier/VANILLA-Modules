@@ -29,8 +29,8 @@
 #include "vanilla_window_vulkan_utils.h"
 #include "main.h"
 
+#include "vanilla_platform.h"
 #include <stdlib.h>
-#include <time.h>
 
 #define PROFILE_MAX_MARKS 64
 
@@ -96,9 +96,7 @@ static uint64_t framesDrawn = 0;
 static uint64_t swapchainRebuilds = 0;
 
 double VANILLA_profileNow(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (double)t.tv_sec * 1000.0 + (double)t.tv_nsec / 1000000.0;
+    return (double)VANILLA_nowNs() / 1000000.0;
 }
 
 bool VANILLA_profileActive(void) { return profiling; }
