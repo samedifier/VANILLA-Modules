@@ -11,3 +11,6 @@ This is an ALTERED version of GLFW, not the original:
   (VANILLA_setWindowCornerRadius).
 
 Built as a static library by ../../compile.sh (into ../../glfw-build/, kept between builds).
+
+Windows: the same source with its Win32 backend, built by `../../compile.sh windows` into `../../glfw-build-windows/`
+(the change above is X11-only).

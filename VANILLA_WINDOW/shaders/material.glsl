@@ -1,3 +1,20 @@
+/*
+ * VANILLA Modules
+ * Copyright (C) 2026 Samed
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License, version 2 only,
+ * as published by the Free Software Foundation.
+ * With the ANYCORE/VANILLA linking exception: programs that link or load this library
+ * may keep their own license (see the LICENSE file).
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+ *
+ * See the LICENSE file for the full license text.
+ */
+
 // Material layout shared by every shader that reads the material buffer (set 0, binding 4):
 // sceneshader.frag, uishader.frag, shadowmask.frag. Mirror of VANILLA_GPUMaterial (288 bytes) and the
 // VANILLA_MaterialFlags1 / VANILLA_EntityFlags1 enums in main.h. Change it here only.

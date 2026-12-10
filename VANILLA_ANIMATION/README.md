@@ -16,5 +16,6 @@ VANILLA ANIMATION runs on Linux and Windows (x64).
 
 ## License
 
-GPLv2 with the VANILLA linking exception: games and applications that load or link this module may keep
-their own license and stay closed source; changes to the module itself stay under the GPL. See `LICENSE`..
+GPLv2 with the ANYCORE/VANILLA linking exception (the same license for ANYCORE and every VANILLA module): engine
+modules, games, applications and editor extensions that load or link this library may keep their own license and
+stay closed source; changes to the library itself stay under the GPL. See `LICENSE`.
