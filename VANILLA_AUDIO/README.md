@@ -16,7 +16,8 @@ VANILLA AUDIO runs on Linux and Windows (x64).
   (`x86_64-w64-mingw32-gcc`, CMake for the bundled libraries). The DLL needs only system DLLs.
 
 Output: PulseAudio / PipeWire, ALSA or JACK on Linux, WASAPI on Windows. The Windows build links the bundled libopus
-1.5.2 (`external/opus`, BSD-3-Clause, see `external/opus/VANILLA_CHANGES.md`) statically.
+1.5.2 (`external/opus`, BSD-3-Clause, see `external/opus/VANILLA_CHANGES.md`) statically. Device output uses
+miniaudio 0.11.26 (`include/miniaudio.h`, public domain or MIT-0, license at the end of the file).
 
 ## License
 

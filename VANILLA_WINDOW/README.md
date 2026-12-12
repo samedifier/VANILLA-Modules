@@ -16,6 +16,8 @@ VANILLA WINDOW runs on Linux and Windows (x64).
 
 The Windows build uses the bundled GLFW with its Win32 backend and links against the Vulkan loader `vulkan-1.dll`
 (installed with the GPU driver); the import library is made from the system's Vulkan headers at build time.
+GLFW 3.4 (`external/glfw`, modified, zlib/libpng license, see `external/glfw/LICENSE.md` and
+`external/glfw/VANILLA_CHANGES.md`) is linked statically on both platforms.
 On Windows 11 rounded corners and the window border come from DWM.
 
 ## License

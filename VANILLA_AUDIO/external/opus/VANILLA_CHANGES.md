@@ -9,5 +9,10 @@ and linked statically into `vanilla_audio.dll`. The Linux build links the system
 Removed from the release tarball (not needed for this build; the neural features DRED / OSCE / deep PLC are off):
 - `dnn/*_data.c` (model weights, ~16 MB), `dnn/torch/`, `dnn/training_tf2/`
 - `doc/`, `tests/`, `m4/`, autotools files (`configure`, `ltmain.sh`, `aclocal.m4`, `Makefile.in`)
+- demo / test programs (`*_demo.c`, `opus_compare.c`, `dnn/write_lpcnet_weights.c`, `celt/tests/`, `silk/tests/`,
+  `test-driver`, `cmake/RunTest.cmake`), the meson and plain Makefile builds, the remaining autotools helpers
+  (`config.guess`, `config.sub`, `depcomp`, `install-sh`, `missing`, `compile`, `config.h.in`, `opus.m4`,
+  `opus-uninstalled.pc.in`) and `NEWS`, `ChangeLog`, `INSTALL`, `cmake/README.md`, `dnn/README.md`.
+  `Makefile.am` and `configure.ac` stay: the CMake build reads its source list and version from them.
 
 No source file was changed.
